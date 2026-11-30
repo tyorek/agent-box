@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""bin/ack -- alarm acknowledgments in state/acks.json (lib/agentlib.py). The supervisor writes them when
+The admin asks; the agents read them (a handled alarm stops paging until it shows new activity).
+
+  ack set AGENT ALARM_ID STATUS [NOTE...]   STATUS: pending_review | active_review | handled | clear
+  ack get AGENT ALARM_ID                    the record that covers that alarm, as JSON (exit 1 if none)
+  ack list [AGENT] [--open]                 one line per ack; --open leaves out handled ones
+"""
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import agentlib  # noqa: E402
+
+
+def main(argv):
+    if len(argv) >= 4 and argv[0] == "set":
+        rec = agentlib.ack_set(argv[1], argv[2], argv[3], " ".join(argv[4:]), by=os.environ.get("ACK_BY", "cli"))
+        print(f"{argv[1]}:{argv[2]} -> {argv[3]}" + ("" if rec else " (nothing to clear)"))
+        return 0
+    if len(argv) == 3 and argv[0] == "get":
+        rec = agentlib.ack_for(argv[1], argv[2])
+        print(json.dumps(rec) if rec else "null")
+        return 0 if rec else 1
+    if argv and argv[0] == "list":
+        rest = [a for a in argv[1:] if a != "--open"]
+        for key, rec in sorted(agentlib.acks().items()):
+            if rest and not key.startswith(rest[0] + ":"):
+                continue
+            if "--open" in argv and rec["status"] == "handled":
+                continue
+            print(f"{key}\t{agentlib.ACK_LABELS[rec['status']]}\t{rec['at']}\t{rec.get('note', '')}")
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ValueError as e:
+        print(f"ack: {e}", file=sys.stderr)
+        sys.exit(2)

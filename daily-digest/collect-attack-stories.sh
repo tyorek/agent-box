@@ -16,7 +16,8 @@ import json, sys
 for l in list(open(sys.argv[1]))[:15]:
     s = json.loads(l)
     print(s["id"], s["severity"], s["events"], "/".join(s["tactics"]) or "-", " ".join(s["entities"][:4]),
-          "(engine burn-in only)" if s.get("sources") == ["engine-learn"] else "")
+          "(engine burn-in only)" if s.get("sources") == ["engine-learn"] else "",
+          f"[ack: {s['ack']}]" if s.get("ack") else "")
 PY
 echo '```'
 n=$(find "$D/reports" -maxdepth 1 -name '*.md' -mmin -1440 2>/dev/null | wc -l)

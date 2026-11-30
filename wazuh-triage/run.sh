@@ -49,6 +49,7 @@ echo "$RAW" | jq '
   }]
   | group_by([.rule_id, .agent])
   | map({
+      id: ((.[0].rule_id|tostring) + "|" + .[0].agent),
       rule_id: .[0].rule_id,
       level: .[0].level,
       description: .[0].description,
@@ -69,6 +70,17 @@ jq -n --argjson all "$(cat "$RUN_TMP/alerts_all.json")" --argjson state "$(cat "
     | .latest > $prev
   ))
 ' > "$RUN_TMP/alerts.json"
+
+# Alarm acks from the supervisor (state/acks.json): handled groups with nothing newer drop out, the others
+# carry their ack status into the model's input.
+DROPPED=$(python3 - "$RUN_TMP/alerts.json" "$AGENTS_DIR" <<'PY'
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[2], "lib")); import agentlib
+p = sys.argv[1]; kept, dropped = agentlib.apply_acks("wazuh-triage", json.load(open(p)))
+json.dump(kept, open(p, "w"), indent=1); print(dropped)
+PY
+)
+[ "${DROPPED:-0}" -gt 0 ] && agent_log "$DROPPED group(s) marked handled with no newer activity, left out"
 
 COUNT=$(jq 'length' "$RUN_TMP/alerts.json")
 if [ "$COUNT" -eq 0 ]; then

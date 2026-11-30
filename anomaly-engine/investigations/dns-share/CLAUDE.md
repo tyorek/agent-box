@@ -1,5 +1,7 @@
 # DNS round-robin skew triage
 
+@../../../lib/prompts/common.md
+
 The RB5009 splits DNS from VLANs 20, 25 and 30 per query between primenodetls (192.168.15.9, VLAN 15) and buauth
 (10.20.0.9, DMZ behind fw-edge) with an `nth=2,1` dst-nat rule pair ("RR DNS split primary/dmz", IPv4 and IPv6).
 A `dns-rr-check` script on the router probes both every 30 s. If buauth fails it disables "RR DNS split dmz" and enables
@@ -23,4 +25,4 @@ Write a short report:
    - something else the evidence clearly shows
 4. **Next step:** one or two concrete checks or fixes.
 
-Keep it under 250 words. Never invent values that aren't in the evidence.
+Keep it under 250 words.

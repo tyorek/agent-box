@@ -1,0 +1,22 @@
+# Runtime data that lives only on CT 107: never installed over, never reported as unexpected.
+# rsync filter patterns (deploy/install.sh); one per line.
+reports/
+logs/
+state/
+snapshots/
+incoming/
+approvals/
+backups/
+__pycache__/
+.lock
+DEPLOYED
+attack-stories/attack.json
+attack-stories/last_status.json
+attack-stories/stories.jsonl
+attack-stories/state.json
+anomaly-engine/findings.jsonl
+anomaly-engine/learn.jsonl
+anomaly-engine/state.db
+osint-audit/audit-log.jsonl
+osint-audit/last-raw.txt
+build/

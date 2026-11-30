@@ -87,7 +87,9 @@ for entry in "${TECHNITIUM[@]}"; do
         echo "ERROR: $tokvar not set in agent.env"
         continue
     fi
-    if res=$(curl -s -m 20 -f "http://${ip}:5380/api/dashboard/stats/get?token=${tok}&type=LastDay"); then
+    # Token in the POST body, not the URL, so it stays out of URLs and access logs.
+    if res=$(curl -s -m 20 -f -X POST "http://${ip}:5380/api/dashboard/stats/get" \
+            --data-urlencode "token=${tok}" --data-urlencode "type=LastDay"); then
         status=$(jq -r '.status // "unparseable"' <<<"$res" 2>/dev/null || echo unparseable)
         if [ "$status" = "ok" ]; then
             echo '```json'
@@ -164,6 +166,10 @@ while read -r agent lines reports collector; do
     echo
 done < <("$AGENTS_DIR/bin/agents" digest)
 echo
+echo "## Open alarm acks (pending or active review; agent:alarm, status, since, note)"
+echo '```'
+"$AGENTS_DIR/bin/ack" list --open 2>&1 | grep . || echo "(none)"
+echo '```'
 }
 
 gather() { collect; ./collect-nas.sh; ./collect-unbound.sh; }

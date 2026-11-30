@@ -220,6 +220,8 @@ RE_FAIL = re.compile(r"login failure for user (\S+) from (\S+) via (\S+)")
 RE_CHANGED = re.compile(r" by (\S+?)(?: \(|$)")
 RE_DHCP = re.compile(r"(\S+) assigned (\S+) (?:for|to) ([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
 RE_AUDIT = re.compile(r"audit\[\d+\]: user (\S+) changed configuration")
+# Only a whole heartbeat line ends in the tag; a substring match let any line that mentions it skip every detector.
+RE_HEARTBEAT = re.compile(r"(^|\s)syslog-heartbeat\s*$")
 
 def process_device_log(dev):
     path = os.path.join(CFG["syslog_root"], dev, f"{dev}.log")
@@ -237,7 +239,7 @@ def process_device_log(dev):
         topics = msg.split(" ", 1)[0]
         hour = dt.datetime.fromtimestamp(ts, TZ).hour
 
-        if "syslog-heartbeat" in msg:
+        if RE_HEARTBEAT.search(msg):
             continue
         m = RE_LOGIN.search(msg)
         if m and dev != "fw-edge":
@@ -385,7 +387,12 @@ def resolver_share():
                 heavy = servers[0] if share > 0.5 else servers[1]
                 summ = (f"DNS round-robin skew: {heavy} took {max(share, 1 - share):.0%} of {tot} queries in the "
                         f"{dt.datetime.fromtimestamp(w, TZ):%H:%M} window (normal {mean:.0%} +/- {sd:.1%} for {hod:02d}:00, z {z:.1f})")
-                evidence["investigation"] = launch_investigation(w, win)
+                cooldown = RS.get("investigation_cooldown_min", 120) * 60
+                if NOW - float(meta("last_investigation") or 0) >= cooldown:
+                    meta("last_investigation", NOW)
+                    evidence["investigation"] = launch_investigation(w, win)
+                else:
+                    evidence["investigation"] = f"skipped: one investigation per {cooldown // 60} min"
                 emit("resolver_share_imbalance", heavy, summ, evidence, dkey=f"rs|{w}", ts=w)
         else:
             if outage:

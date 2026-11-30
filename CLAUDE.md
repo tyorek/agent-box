@@ -1,14 +1,11 @@
-# Rules for working on the agent box code
+# agent box (CT 107 `/home/agent/agents`)
 
-- This repo is the source of truth for `/home/agent/agents` on CT 107. Change code here, commit, run
-  `bash tests/run.sh`, build with `deploy/build.sh`, install with `deploy/install.sh` (dry run first).
-- Never write patch scripts that edit deployed files in place, and never edit files on the box by
-  hand. If the box has drifted, pull a snapshot into a commit before changing anything.
-- Shared behaviour goes in `lib/` (agentlib.sh, agentlib.py, llmreport.py), not copied into run.sh
-  files. A run.sh starts with `. "$(dirname "$(readlink -f "$0")")/../lib/agentlib.sh"` and
-  `agent_init`, and contains only that agent's own logic.
-- The list of agents is `agents.json`. Don't hard-code agent names anywhere else (crontab,
-  supervisor, digest); read them through `bin/agents` or `agentlib.registry()`.
-- Temp files go in `$RUN_TMP`, never fixed `/tmp` names. Secrets stay in agent.env, never in the repo.
-- New behaviour gets a test in `tests/`. Keep the tests offline: stub commands under `$T/stubs`.
-- Record design decisions as ADRs in the workspace's `ADRs/Scripts - Agent Box/` folder.
+Rules (ADRs in the workspace's `ADRs/Scripts - Agent Box/agent-box-platform/`):
+- This repo is the source of truth: change, commit, `bash tests/run.sh`, `deploy/build.sh`, `deploy/install.sh` dry run then `--apply` (0001, 0006)
+- Shared behaviour in `lib/`; a run.sh sources `lib/agentlib.sh`, calls `agent_init`, holds only its own logic (0002, 0004)
+- Agent names only in `agents.json`, read via `bin/agents` or `agentlib.registry()` (0003)
+- Temp files in `$RUN_TMP`; secrets only in agent.env (0002)
+- New behaviour gets an offline test in `tests/`, commands stubbed under `$T/stubs` (0006)
+- Prompts: shared rules only in `lib/prompts/common.md`, imported by each `CLAUDE.md`; per-agent files hold only job and format (0010)
+- Alarm state only through `bin/ack` / `agentlib.ack_*` (state/acks.json); agents read, the supervisor writes (0011)
+- Runtime data paths live in `deploy/runtime-paths`; the installer reports anything else on the box (0012)
