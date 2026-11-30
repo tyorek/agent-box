@@ -1,0 +1,36 @@
+{
+  "_comment": "The one list of agents on CT 107. bin/agents renders the crontab from it, supervisor/bin/run-agent and supervisor/server.py read which agents the chat may start, and daily-digest reads which agents' logs and reports to roll up. Each agent's Uptime Kuma push URL is agent.env KUMA_PUSH_<NAME> with dashes as underscores. Adding an agent = a folder with run.sh plus one entry here.",
+  "agents": {
+    "wazuh-triage": {
+      "schedule": "0 0,12 * * *",
+      "summary": "triage of new or grown level 7+ Wazuh alert groups",
+      "supervisor": {"runnable": true, "match": "wazuh|triage"},
+      "digest": {"log_lines": 8, "reports": true}
+    },
+    "mikrotik-audit": {
+      "schedule": "15 2 * * *",
+      "summary": "nightly config diff of the RB5009, AG01-AG03 and fw-edge",
+      "supervisor": {"runnable": true, "match": "mikrotik|audit|router|switch"},
+      "digest": {"log_lines": 8, "reports": true}
+    },
+    "daily-digest": {
+      "schedule": "30 6 * * *",
+      "summary": "morning roll-up of lab health and the other agents",
+      "supervisor": {"runnable": true, "match": "digest"}
+    },
+    "osint-digest": {
+      "schedule": "30 4 * * *",
+      "summary": "nightly cross-outlet news digest, audited by Claude before publishing"
+    },
+    "anomaly-engine": {
+      "schedule": "3-58/5 * * * *",
+      "summary": "statistical anomaly detection over the syslog collector's feeds"
+    },
+    "attack-stories": {
+      "schedule": "17 * * * *",
+      "summary": "hourly ATT&CK stories from Wazuh alerts and engine findings",
+      "supervisor": {"runnable": true, "match": "attack|stor(y|ies)|mitre|att&?ck|chain"},
+      "digest": {"collector": "collect-attack-stories.sh"}
+    }
+  }
+}

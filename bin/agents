@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""agents -- read agents.json, the one list of agents on CT 107.
+
+  agents list                 every agent name
+  agents runnable             agents the supervisor chat may start
+  agents match NAME           the supervisor's "did the admin ask for this agent" regex
+  agents digest               "name log_lines reports collector" for each agent daily-digest rolls up
+  agents crontab              the agent user's crontab, rendered from the schedules
+  agents check                validate agents.json against the agent folders (exit 1 on problems)
+"""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import agentlib  # noqa: E402
+
+ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+LIVE = agentlib.AGENTS_DIR
+
+
+def load():
+    return agentlib.registry(os.path.join(ROOT, "agents.json"))
+
+
+def crontab(reg):
+    out = ['# Rendered by bin/agents crontab from agents.json -- edit agents.json, not this.',
+           'MAILTO=""']
+    for name, a in reg.items():
+        out.append(f'{a["schedule"]} {LIVE}/{name}/run.sh >> {LIVE}/{name}/logs/cron.log 2>&1')
+    return "\n".join(out) + "\n"
+
+
+def check(reg):
+    problems = []
+    for name, a in reg.items():
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+            problems.append(f"{name}: name must be lowercase words joined by dashes")
+        run = os.path.join(ROOT, name, "run.sh")
+        if not os.path.isfile(run):
+            problems.append(f"{name}: {name}/run.sh missing")
+        elif not os.access(run, os.X_OK):
+            problems.append(f"{name}: {name}/run.sh not executable")
+        if len(str(a.get("schedule", "")).split()) != 5:
+            problems.append(f"{name}: schedule must have 5 cron fields")
+        sup = a.get("supervisor") or {}
+        if sup.get("runnable"):
+            try:
+                re.compile(sup.get("match") or name)
+            except re.error as e:
+                problems.append(f"{name}: supervisor.match is not a valid regex ({e})")
+        col = (a.get("digest") or {}).get("collector")
+        if col and not os.path.isfile(os.path.join(ROOT, "daily-digest", col)):
+            problems.append(f"{name}: digest collector daily-digest/{col} missing")
+    return problems
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__.strip()); return 0
+    reg, cmd = load(), argv[1]
+    if cmd == "list":
+        print("\n".join(reg))
+    elif cmd == "runnable":
+        print("\n".join(n for n, a in reg.items() if (a.get("supervisor") or {}).get("runnable")))
+    elif cmd == "match":
+        a = reg.get(argv[2] if len(argv) > 2 else "")
+        if not a or not (a.get("supervisor") or {}).get("runnable"):
+            return 1
+        print(a["supervisor"].get("match") or argv[2])
+    elif cmd == "digest":
+        for n, a in reg.items():
+            d = a.get("digest")
+            if d:
+                print(n, d.get("log_lines", 8), 1 if d.get("reports") else 0, d.get("collector", "-"))
+    elif cmd == "crontab":
+        sys.stdout.write(crontab(reg))
+    elif cmd == "check":
+        p = check(reg)
+        for x in p:
+            print("PROBLEM:", x)
+        print(f"{len(reg)} agents, {len(p)} problem(s)")
+        return 1 if p else 0
+    else:
+        print(f"unknown command {cmd!r}; agents --help", file=sys.stderr); return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

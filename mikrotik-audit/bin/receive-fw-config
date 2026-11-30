@@ -1,0 +1,17 @@
+#!/bin/sh
+# Forced command for the fw-edge config-push key (see ~/.ssh/authorized_keys).
+# OPNsense pipes /conf/config.xml on stdin nightly; mikrotik-audit picks it up from incoming/.
+set -eu
+D=/home/agent/agents/mikrotik-audit/incoming
+umask 077
+mkdir -p "$D"
+tmp="$D/.fw-edge-config.xml.$$"
+head -c 20000000 > "$tmp"
+if [ -s "$tmp" ] && grep -q "<opnsense>" "$tmp"; then
+    mv "$tmp" "$D/fw-edge-config.xml"
+    echo ok
+else
+    rm -f "$tmp"
+    echo rejected >&2
+    exit 1
+fi
