@@ -17,3 +17,4 @@ attack-stories/last_status.json
 attack-stories/stories.jsonl
 anomaly-engine/backup-*/
 build/
+state/

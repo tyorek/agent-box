@@ -18,7 +18,7 @@ Flow (hourly, run.sh):
 
 Stdlib only. Usage: stories.py [--dry-run] [--hours N]
 """
-import argparse, base64, collections, datetime as dt, hashlib, ipaddress, json, os, re, ssl, subprocess, sys, urllib.request
+import argparse, base64, tempfile, collections, datetime as dt, hashlib, ipaddress, json, os, re, ssl, subprocess, sys, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import agentlib  # noqa: E402
@@ -370,6 +370,22 @@ def write_dashboard(e, stories, now, events=()):
                    "alert_groups": alert_groups(list(events), stories)}, f, separators=(",", ":"))
 
 
+def annotate_acks(stories):
+    """Alarm acks from the supervisor (state/acks.json, keyed by story id). pending/active review: still reported
+    when the story grows, but never pages (ack_quiet). handled: quiet until an event newer than the ack arrives."""
+    for st in stories:
+        rec = agentlib.ack_for("attack-stories", st["id"])
+        if not rec:
+            continue
+        st["ack"], st["ack_note"], st["ack_at"] = agentlib.ACK_LABELS[rec["status"]], rec.get("note", ""), rec["at"]
+        last, at = agentlib._when(st["last"]), agentlib._when(rec["at"])
+        after = bool(last and at and last > at)
+        st["ack_quiet"] = rec["status"] != "handled" or not after
+        if rec["status"] == "handled" and after:
+            st["ack_note"] = f"new activity after it was marked handled at {rec['at']}. " + st["ack_note"]
+    return stories
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -415,6 +431,7 @@ def main():
                          for ev in evs[-CFG["max_timeline"]:]],
         })
     stories.sort(key=lambda s: (-SEV_RANK[s["severity"]], -s["max_level"], s["first"]))
+    annotate_acks(stories)
     def escalated(s):
         """Report a story only when it holds events never judged before AND it is new or got worse because of them:
         a higher max level or a tactic the already-judged events didn't have. A regrouping of old events (new story
@@ -447,7 +464,7 @@ def main():
         tmp = state_p + ".tmp"
         json.dump(out, open(tmp, "w"), separators=(",", ":"))
         os.replace(tmp, state_p)
-    new = [s for s in stories if escalated(s)]
+    new = [s for s in stories if escalated(s) and not (s.get("ack") == "handled" and s.get("ack_quiet"))]
     new_span = (span_text(ev["ts"] for s in new for ev in groups[s["id"]] if ev["id"] not in seen)
                 or span_text(ev["ts"] for s in new for ev in groups[s["id"]]))
     now = dt.datetime.now(TZ)
@@ -468,11 +485,13 @@ def main():
         save_state()
         return
     worst = max(SEV_RANK[s["severity"]] for s in new)
+    unacked = [s for s in new if not s.get("ack_quiet")]
+    worst_unacked = max((SEV_RANK[s["severity"]] for s in unacked), default=-1)
     evidence = {"generated": now.isoformat(timespec="seconds"), "window_hours": a.hours,
                 "engine_mode_note": "Findings marked engine-learn come from the anomaly engine's burn-in (learn-only until 2026-12-07); weigh them lightly.",
                 "new_or_grown_stories": new[:CFG["max_stories_in_report"]],
                 "other_current_stories": [{k: s[k] for k in ("id", "severity", "tactics", "events", "entities")} for s in stories if s not in new][:20]}
-    ev_p = f"/tmp/attack-stories-evidence-{now:%Y%m%d%H%M}.json"
+    ev_p = os.path.join(os.environ.get("RUN_TMP") or tempfile.gettempdir(), f"attack-stories-evidence-{now:%Y%m%d%H%M}.json")
     json.dump(evidence, open(ev_p, "w"), indent=1)
     report = os.path.join(HERE, "reports", f"stories-{now:%Y%m%d-%H%M}.md")
     sys.stdout.flush()
@@ -489,11 +508,11 @@ def main():
     verdict = next((l.strip() for l in open(report, errors="replace") if l.strip() and not l.startswith("#")), "")
     save_state()
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
-    alert = worst >= SEV_RANK["high"] and not verdict.lower().startswith("nothing actionable")
+    alert = worst_unacked >= SEV_RANK["high"] and not verdict.lower().startswith("nothing actionable")
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
-                   "ids": [s["id"] for s in new][:3],
+                   "ids": [s["id"] for s in (unacked or new)][:3],
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 

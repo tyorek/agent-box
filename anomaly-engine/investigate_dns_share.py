@@ -9,6 +9,7 @@ Collects evidence for one flagged window, then has llm-report (local model, Clau
   - RB5009 syslog lines about DNS / scripts / NAT around the window
 Writes the report to --report and appends one engine_status line to findings.jsonl pointing at it.
 """
+import tempfile
 import argparse
 import collections
 import datetime as dt
@@ -164,13 +165,13 @@ def main():
         "router_log": router_log(w0, w1),
         "baseline_note": "share is learned per hour-of-day during the burn-in; see the triggering finding for mean/sd/z",
     }
-    tmp = f"/tmp/dns-share-evidence-{w0}.json"
+    tmp = os.path.join(os.environ.get("RUN_TMP") or tempfile.gettempdir(), f"dns-share-evidence-{w0}.json")
     json.dump(evidence, open(tmp, "w"), indent=1, default=str)
     inv_dir = os.path.join(HERE, "investigations", "dns-share")
     report = os.path.abspath(a.report)
     verdict = "?"
     try:
-        r = subprocess.run(["/home/agent/agents/bin/llm-report", "--input", tmp, "--report", report,
+        r = subprocess.run([os.path.join(HERE, "..", "bin", "llm-report"), "--input", tmp, "--report", report,
                             "--task", "Triage this DNS round-robin skew per CLAUDE.md.",
                             "--ok-verdict", "Nothing actionable"], cwd=inv_dir, capture_output=True, text=True, timeout=900)
         print(r.stdout[-2000:], r.stderr[-1000:], flush=True)

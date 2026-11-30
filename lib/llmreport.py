@@ -10,7 +10,7 @@ own folder (so ./CLAUDE.md is that agent's instructions):
                --ok-verdict "Nothing actionable"
 
 What it does:
-  1. Sends CLAUDE.md (as the system prompt) and the input file (inline) to the
+  1. Sends CLAUDE.md, with its @imports expanded (agentlib.load_prompt), as the system prompt, and the input file (inline) to the
      local model on the LLM container, Anthropic Messages API, thinking off
      unless --think N gives it a thinking-token budget.
   2. Reads the report's verdict line (the first line that isn't a heading).
@@ -64,13 +64,10 @@ DEFAULTS = {
 
 LOCAL_RULES = """
 
-## How this run works (overrides the Tools section above)
-You have no tools and cannot read or write files. The complete input file is
-included in the user message between <input> and </input>. Reply with only the
-report itself, in Markdown: it is saved verbatim as the report file. No
-preamble, no closing remarks, no code fence around the whole report. The
-verdict line the instructions above ask for must be the first line of the
-report (after the title, if the instructions ask for one).
+## How this run works
+You have no tools. The whole input is in the user message between <input> and </input>. Reply with
+only the report in Markdown, saved verbatim: no preamble, no closing remarks, no code fence around it.
+The verdict line comes first (after the title, if one is asked for).
 """
 
 
@@ -215,8 +212,7 @@ def main():
     try:
         with open(args.input, errors="replace") as f:
             data = f.read()
-        with open(args.claude_md) as f:
-            system = f.read() + LOCAL_RULES
+        system = agentlib.load_prompt(args.claude_md) + LOCAL_RULES
     except OSError as e:
         log(f"{name}: cannot read input or CLAUDE.md: {e}")
         return 1

@@ -4,6 +4,14 @@
 Run by run.sh from this folder. Stdlib only. Uses ../bin/llm-report's settings and call_local
 (local model, Anthropic Messages API on ollama) and ollama's /api/embed for nomic-embed-text.
 Writes reports/YYYY-MM-DD.md (+ reports/.raw/YYYY-MM-DD.json). Exit 0 when a report was written.
+
+Pipeline (osint.py): fetch feeds.json (RSS, last ~26 h) -> embed with nomic-embed-text and cluster by
+event -> keep stories covered by enough outlets across at least two lean buckets (world stories need
+more coverage, or a watchlist match) -> code-level hints: attribution ("according to ...", "said in a
+statement") and near-duplicate text -> judge each story twice (thinking on, then thinking off as a
+cross-check) -> code checks on the result -> reports/YYYY-MM-DD.md. Primary documents (Federal Register,
+Congress.gov, White House, State) are listed separately and linked to stories; they never count as a side.
+CLAUDE.md holds only the judge rules: it is the system prompt for every judge call.
 """
 import datetime as dt
 import email.utils
@@ -200,7 +208,7 @@ def judge(articles, think):
         ids[aid] = a
         hint = (" [hints: " + "; ".join(a["hints"]) + "]") if a["hints"] else ""
         lines.append(f"[{aid}] ({a['bucket']}) {a['outlet']}: {a['title']}. {a['summary'][: S.get('judge_chars', 450)]}{hint}")
-    system = open(os.path.join(HERE, "CLAUDE.md")).read()
+    system = LLM.agentlib.load_prompt(os.path.join(HERE, "CLAUDE.md"))
     text, _usage = LLM.call_local(CFG, system, "Articles:\n" + "\n\n".join(lines), think)
     return json.loads(text[text.find("{"): text.rfind("}") + 1]), ids
 
