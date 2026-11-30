@@ -1,0 +1,19 @@
+# runtime data that lives only on CT 107
+reports/
+*/reports/
+*/logs/
+*/state/
+*/snapshots/
+*/incoming/
+supervisor/approvals/
+__pycache__/
+*.pyc
+*.pre-*
+*.lock
+.lock
+agent.env
+attack-stories/attack.json
+attack-stories/last_status.json
+attack-stories/stories.jsonl
+anomaly-engine/backup-*/
+build/

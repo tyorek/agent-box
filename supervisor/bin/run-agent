@@ -1,0 +1,30 @@
+#!/bin/bash
+# run-agent NAME: start one agent now, exactly as cron would, in the background. Called only by the
+# supervisor chat. Which agents it may start comes from agents.json (supervisor.runnable).
+# Limits: one supervisor-started run per agent per 15 minutes, and never while that agent is running.
+set -uo pipefail
+AGENTS_DIR="${AGENTS_DIR:-/home/agent/agents}"
+name=${1:-}
+if ! "$AGENTS_DIR/bin/agents" runnable | grep -qx -- "$name"; then
+    echo "usage: run-agent $("$AGENTS_DIR/bin/agents" runnable | paste -sd'|')"
+    exit 2
+fi
+dir=$AGENTS_DIR/$name
+state=$AGENTS_DIR/supervisor/state
+mkdir -p "$state"
+now=$(date +%s)
+last=$(cat "$state/last-run-$name" 2>/dev/null || echo 0)
+if [ $((now - last)) -lt 900 ]; then
+    echo "REFUSED: the supervisor already started $name $(( (now - last) / 60 )) min ago (limit: once per 15 min)."
+    exit 1
+fi
+if pgrep -f "^(/usr)?(/bin/)?(ba)?sh $dir/run.sh" >/dev/null; then
+    echo "REFUSED: $name is already running. Check $dir/logs/cron.log."
+    exit 1
+fi
+echo "$now" > "$state/last-run-$name"
+# Don't let the run inherit this Claude session's environment.
+unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT
+echo "$(date -Is): started by the supervisor chat" >> "$dir/logs/cron.log"
+setsid nohup "$dir/run.sh" >> "$dir/logs/cron.log" 2>&1 < /dev/null &
+echo "STARTED: $name at $(date '+%H:%M'). It writes to $dir/logs/cron.log; new reports land in $dir/reports/."

@@ -1,0 +1,21 @@
+# supervisor-chat.service -- the supervisor chat (supervisor/server.py) as a systemd service on CT 107.
+# Written from the live unit on 2026-11-29. deploy/install.sh installs it only when the box has no
+# such unit yet (a rebuild); it never replaces an existing one.
+[Unit]
+Description=Lab supervisor chat (HTTPS front end for claude -p and the local model)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/home/agent/.config/supervisor-auth
+
+[Service]
+User=agent
+Group=agent
+WorkingDirectory=/home/agent/agents/supervisor
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -c 'set -a; . /home/agent/.config/agent.env; set +a; exec /usr/bin/python3 /home/agent/agents/supervisor/server.py'
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
