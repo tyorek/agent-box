@@ -22,6 +22,11 @@ What it does:
      draft becomes the report so the run still produces something.
   --no-escalate-on-flag: only escalate on failure (used by daily-digest, whose
   flags come from fixed thresholds, not judgment).
+  --check-facts: before a local report is accepted, lib/factcheck.py confirms every IP, story id,
+  technique, tactic name, clock time, level, severity and rule number it states is in the input.
+  A draft that fails gets one corrective retry; if that fails too it is never delivered: it is kept
+  in reports/.local/ and the run escalates to Claude, or with LLM_MODE=local writes no report (exit 1),
+  so the caller can fall back to facts from code.
 
 Settings, from the environment or /home/agent/.config/agent.env (only these
 keys are read from that file):
@@ -50,6 +55,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agentlib  # noqa: E402
+import factcheck  # noqa: E402
 
 AGENT_ENV = agentlib.AGENT_ENV
 KEYS = ("LLM_MODE", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_TIMEOUT",
@@ -178,18 +184,21 @@ def main():
     ap.add_argument("--think", type=int, default=0,
                     help="thinking-token budget for the local model (0 = off, the default)")
     ap.add_argument("--max-turns", type=int, default=6)
+    ap.add_argument("--check-facts", action="store_true",
+                    help="reject a local draft that states facts not in the input (lib/factcheck.py)")
     args = ap.parse_args()
     cfg = load_settings()
     mode = cfg["LLM_MODE"].lower()
     name = os.path.basename(args.report)
+    checked = {"ok": False}   # set once a local draft passed --check-facts
 
     def escalate(reason, draft=None):
         if mode == "local":
             if draft is None:
                 log(f"{name}: {reason}; LLM_MODE=local, not escalating, no report")
                 return 1
-            write(args.report, draft, f"Written by {cfg['LOCAL_LLM_MODEL']} (local); "
-                  f"{reason}, not escalated (LLM_MODE=local)")
+            write(args.report, draft, f"Written by {cfg['LOCAL_LLM_MODEL']} (local"
+                  f"{', fact-checked' if checked['ok'] else ''}); {reason}, not escalated (LLM_MODE=local)")
             log(f"{name}: {reason}; kept local report (LLM_MODE=local)")
             return 0
         log(f"{name}: {reason}; escalating to Claude")
@@ -229,9 +238,31 @@ def main():
     except RuntimeError as e:
         return escalate(str(e))
     text = clean(text)
+    if args.check_facts:
+        probs = factcheck.check(text, data)
+        if probs:
+            log(f"{name}: local draft failed the fact check ({'; '.join(probs[:6])}), retrying once")
+            retry = (user + "\n\nYour previous draft stated these, which are not in the input: "
+                     + "; ".join(probs[:12]) + ". Write the report again using only facts that appear in the input.")
+            try:
+                text2, usage2 = call_local(cfg, system, retry, args.think)
+            except RuntimeError as e:
+                return escalate(f"fact check failed and the retry failed: {e}")
+            text2 = clean(text2)
+            usage = {k: (usage.get(k) or 0) + (usage2.get(k) or 0) for k in ("input_tokens", "output_tokens")}
+            probs2 = factcheck.check(text2, data)
+            if probs2:
+                draft_dir = os.path.join(os.path.dirname(args.report) or ".", ".local")
+                os.makedirs(draft_dir, exist_ok=True)
+                write(os.path.join(draft_dir, name), text2,
+                      f"Local draft by {cfg['LOCAL_LLM_MODEL']} REJECTED: not in the input: {'; '.join(probs2[:12])}")
+                return escalate(f"local draft failed the fact check twice ({'; '.join(probs2[:4])})")
+            text = text2
+            log(f"{name}: retry passed the fact check")
+        checked["ok"] = True
     secs = time.monotonic() - t0
     stats = (f"{usage.get('input_tokens', '?')} in / {usage.get('output_tokens', '?')} "
-             f"out tokens, {secs:.0f} s")
+             f"out tokens, {secs:.0f} s" + (", fact-checked" if args.check_facts else ""))
     verdict = verdict_line(text)
 
     if not args.ok_verdict or is_ok(verdict, args.ok_verdict):
