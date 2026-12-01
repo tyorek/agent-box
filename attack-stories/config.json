@@ -9,6 +9,12 @@
   "engine_dir": "/home/agent/agents/anomaly-engine",
   "include_learn_findings": true,
   "llm_report": "/home/agent/agents/bin/llm-report",
+  "_judge_doc": "Each new or grown story is judged alone (llm-report --check-facts); llm_think is the local model's thinking budget per story; judging stops after judge_budget_seconds and the rest are listed facts-only.",
+  "llm_think": 1024,
+  "story_timeout_seconds": 900,
+  "judge_budget_seconds": 1500,
+  "_judge_blocked_doc": "false: stories whose every event was refused or dropped are listed at the end of the report, not judged, and never flag. true (or stories.py --judge-blocked) judges them again.",
+  "judge_blocked": false,
   "key_tactics": [
     "Credential Access",
     "Lateral Movement",

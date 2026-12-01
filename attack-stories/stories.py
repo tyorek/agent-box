@@ -11,9 +11,13 @@ Flow (hourly, run.sh):
   3. Events that share an entity are joined (union-find); each group is a story. Techniques map to tactics, and the
      tactics are put in kill-chain order.
   4. Severity is rule-based, not model-based: tactic breadth, highest level and a few "this matters" tactics.
-  5. Stories that are new or grew since the last run go into an evidence file; llm-report writes the report with
-     stories/CLAUDE.md. Only when a high or critical story is present may it escalate to Claude (P12);
-     otherwise it runs local-only.
+  5. Stories that are new or grew since the last run are judged one at a time (2026-12-01): each story alone goes
+     to llm-report with --check-facts (lib/factcheck.py), so the model sees no other story to mix it up with and a
+     draft stating anything not in that story's data is never delivered. The model writes only the judgement (verdict
+     line, What happened / Attack or admin? / Next step); the id, severity, tactics, counts, span, entities and event
+     table are printed by this script from the data, and the report's verdict line is assembled here from the
+     per-story verdicts. Only a high or critical story may escalate to Claude (P12); the rest run local-only. A
+     story whose judgement fails keeps its facts and says the model text was withheld.
   6. stories.jsonl keeps every current story for the dashboard (P13) and the digest.
 
 Stdlib only. Usage: stories.py [--dry-run] [--hours N]
@@ -386,12 +390,180 @@ def annotate_acks(stories):
     return stories
 
 
+# ---------------------------------------------------------------- report: facts from code, judgement per story
+
+WITHHELD = ("_No model judgement: the local model failed or its text stated facts that are not in this story's data, "
+            "so it was withheld. The facts above come straight from the data._")
+
+
+def cst(ts):
+    t = parse_ts(ts)
+    return t.astimezone(TZ).strftime("%H:%M") if t else ""
+
+
+def flags(s):
+    out = []
+    if s.get("all_blocked"):
+        out.append("all attempts blocked")
+    if s.get("sources") == ["engine-learn"]:
+        out.append("engine burn-in only")
+    if s.get("ack"):
+        out.append(f"ack: {s['ack']}" + (f" ({s['ack_note']})" if s.get("ack_note") else ""))
+    return out
+
+
+def story_evidence(s, now):
+    """What the model sees for one story: that story only, with each event's time also given in CST."""
+    keep = ("id", "severity", "tactics", "max_level", "span", "new_span", "events", "new_events", "entities",
+            "techniques", "rules", "all_blocked", "sources", "ack", "ack_note")
+    st = {k: s[k] for k in keep if k in s}
+    st["timeline"] = [dict(t, time_cst=cst(t["ts"])) for t in s["timeline"]]
+    return {"generated": now.isoformat(timespec="seconds"),
+            "engine_mode_note": "Findings marked engine-learn come from the anomaly engine's burn-in (learn-only until "
+                                "2026-12-07); weigh them lightly.",
+            "story": st}
+
+
+def facts_block(s, rows=8):
+    """The section head, written from the data: the model never restates these."""
+    span = f", new {s['new_span']}" if s.get("new_span") else ""
+    fl = flags(s)
+    head = [f"## {s['id']}: {s['severity']}, {' -> '.join(s['tactics']) or 'no tactic'}",
+            f"**From the data:** {s['events']} events ({s['new_events']} new{span}), whole story {s['span']}, "
+            f"max level {s['max_level']}; entities {', '.join(s['entities'][:6]) or '-'}"
+            + (f"; {'; '.join(fl)}" if fl else "") + "."]
+    evs = [t for t in s["timeline"] if t.get("new")] or s["timeline"]
+    if evs:
+        head += ["", "| Time (CST) | Source | Rule | Lvl | Description |", "|---|---|---|---|---|"]
+        for t in evs[-rows:]:
+            d = str(t.get("desc", "")).replace("|", "\\|").replace("\n", " ")[:140]
+            head.append(f"| {cst(t['ts'])} | {t['src']} | {t['rule']} | {t['level']} | {d} |")
+        if len(evs) > rows:
+            head.append(f"| | | | | ...and {len(evs) - rows} earlier |")
+    return "\n".join(head)
+
+
+def parse_part(text):
+    """llm-report output for one story -> (verdict, body, footer). The footer is llm-report's '_Written by ..._'."""
+    body, footer = text, ""
+    if "\n---\n" in text:
+        body, footer = text.rsplit("\n---\n", 1)
+        footer = footer.strip().strip("_").strip()
+    lines = body.strip().splitlines()
+    verdict, rest = "", []
+    for i, line in enumerate(lines):
+        t = line.strip()
+        if not t or t.startswith("#") or set(t) <= set("-=*_ "):
+            continue
+        verdict = re.sub(r"^verdict\s*:\s*", "", re.sub(r"[*_>`]", "", t).strip(), flags=re.I)
+        rest = lines[i + 1:]
+        break
+    return verdict, "\n".join(rest).strip(), footer
+
+
+def needs_attention(verdict):
+    return not verdict.lower().startswith("nothing actionable")
+
+
+def assemble(now, judged, unjudged=(), blocked=()):
+    """judged: [(story, verdict or None, body, footer)], most severe first. Returns (report text, verdict line,
+    flagged stories).
+    The verdict line is built here: a failed judgement on a high or critical story counts as needing attention."""
+    flagged = []
+    for s, verdict, _body, _foot in judged:
+        if verdict is None:
+            if SEV_RANK[s["severity"]] >= SEV_RANK["high"]:
+                flagged.append((s, "no model judgement, see the facts"))
+        elif needs_attention(verdict):
+            reason = re.sub(r"^needs attention\s*:?\s*", "", verdict, flags=re.I).strip() or "flagged"
+            flagged.append((s, reason[:140]))
+    line = ("Needs attention: " + "; ".join(f"{s['id']} ({s.get('new_span') or s['span']}): {r}" for s, r in flagged)
+            if flagged else "Nothing actionable")
+    parts = [f"# Attacker stories, {now:%b %d %H:%M} CST", "", line]
+    for s, verdict, body, footer in judged:
+        parts += ["", facts_block(s), ""]
+        if verdict is None:
+            parts.append(WITHHELD)
+        else:
+            parts += [f"**Verdict:** {verdict}", "", body or "_(no detail)_"]
+        if footer:
+            parts += ["", f"_{footer}_"]
+    for s in unjudged:
+        parts += ["", facts_block(s), "", "_Not judged this run (over the per-run story cap or time budget)._"]
+    if blocked:
+        parts += ["", "## Blocked only (not judged)",
+                  "_Every event in these was refused or dropped, so they are not judged and never flag (config "
+                  "judge_blocked, or stories.py --judge-blocked for one run, turns judging back on)._", ""]
+        parts += [f"- {s['id']}: {s['severity']}, {' -> '.join(s['tactics']) or 'no tactic'}, {s['events']} events, "
+                  f"{s.get('new_span') or s['span']}, {', '.join(s['entities'][:3]) or '-'}" for s in blocked]
+    return "\n".join(parts).rstrip() + "\n", line, [st for st, _r in flagged]
+
+
+def judge(s, now, parts_dir):
+    """One story through llm-report (fact-checked). Returns (verdict, body, footer) or (None, '', '')."""
+    tmp = os.environ.get("RUN_TMP") or tempfile.gettempdir()
+    ev_p = os.path.join(tmp, f"attack-story-{s['id']}-{now:%Y%m%d%H%M}.json")
+    with open(ev_p, "w") as f:
+        json.dump(story_evidence(s, now), f, indent=1)
+    part = os.path.join(parts_dir, f"stories-{now:%Y%m%d-%H%M}-{s['id']}.md")
+    run_env = dict(os.environ)
+    if SEV_RANK[s["severity"]] < SEV_RANK["high"]:
+        run_env["LLM_MODE"] = "local"        # P12: Claude only for high and critical stories
+    cmd = [CFG["llm_report"], "--input", ev_p, "--report", part, "--check-facts",
+           "--task", "Judge this one attacker story per CLAUDE.md.", "--ok-verdict", "Nothing actionable"]
+    if CFG.get("llm_think"):
+        cmd += ["--think", str(CFG["llm_think"])]
+    try:
+        rc = subprocess.run(cmd, cwd=HERE, env=run_env, timeout=CFG.get("story_timeout_seconds", 900)).returncode
+    except subprocess.TimeoutExpired:
+        rc = -1
+    if rc != 0 or not os.path.exists(part) or not os.path.getsize(part):
+        return None, "", ""
+    return parse_part(open(part, errors="replace").read())
+
+
+def prune_parts(parts_dir, days=8):
+    cutoff = dt.datetime.now().timestamp() - days * 86400
+    for root, _dirs, files in os.walk(parts_dir):
+        for fn in files:
+            p = os.path.join(root, fn)
+            if os.path.getmtime(p) < cutoff:
+                os.remove(p)
+
+
+def write_report(new, now, judge_blocked=None):
+    """Judge each new or grown story on its own, within the per-run cap and time budget, and write the report.
+    Stories where every attempt was blocked are only listed, never judged or flagged, unless judge_blocked."""
+    if judge_blocked is None:
+        judge_blocked = CFG.get("judge_blocked", False)
+    blocked = [] if judge_blocked else [s for s in new if s.get("all_blocked")]
+    new = [s for s in new if s not in blocked]
+    parts_dir = os.path.join(HERE, "reports", ".parts")
+    os.makedirs(parts_dir, exist_ok=True)
+    prune_parts(parts_dir)
+    budget = CFG.get("judge_budget_seconds", 1500)
+    t0 = dt.datetime.now().timestamp()
+    judged, unjudged = [], []
+    for i, s in enumerate(new):
+        if i >= CFG["max_stories_in_report"] or dt.datetime.now().timestamp() - t0 > budget:
+            unjudged.append(s)
+            continue
+        judged.append((s, *judge(s, now, parts_dir)))
+        sys.stdout.flush()
+    text, verdict, flagged = assemble(now, judged, unjudged, blocked)
+    report = os.path.join(HERE, "reports", f"stories-{now:%Y%m%d-%H%M}.md")
+    with open(report, "w") as f:
+        f.write(text)
+    return report, verdict, flagged
+
+
 # ---------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="build stories and print them; no LLM, no state change")
     ap.add_argument("--hours", type=int, default=CFG["window_hours"])
+    ap.add_argument("--judge-blocked", action="store_true", help="judge all-blocked stories too, this run only")
     a = ap.parse_args()
     e = env()
     events = indexer_alerts(e, a.hours) + engine_findings(a.hours)
@@ -486,29 +658,11 @@ def main():
         return
     worst = max(SEV_RANK[s["severity"]] for s in new)
     unacked = [s for s in new if not s.get("ack_quiet")]
-    worst_unacked = max((SEV_RANK[s["severity"]] for s in unacked), default=-1)
-    evidence = {"generated": now.isoformat(timespec="seconds"), "window_hours": a.hours,
-                "engine_mode_note": "Findings marked engine-learn come from the anomaly engine's burn-in (learn-only until 2026-12-07); weigh them lightly.",
-                "new_or_grown_stories": new[:CFG["max_stories_in_report"]],
-                "other_current_stories": [{k: s[k] for k in ("id", "severity", "tactics", "events", "entities")} for s in stories if s not in new][:20]}
-    ev_p = os.path.join(os.environ.get("RUN_TMP") or tempfile.gettempdir(), f"attack-stories-evidence-{now:%Y%m%d%H%M}.json")
-    json.dump(evidence, open(ev_p, "w"), indent=1)
-    report = os.path.join(HERE, "reports", f"stories-{now:%Y%m%d-%H%M}.md")
-    sys.stdout.flush()
-    run_env = dict(os.environ)
-    if worst < SEV_RANK["high"]:
-        run_env["LLM_MODE"] = "local"        # P12: Claude only audits high and critical stories
-    task = "Explain these attacker stories per CLAUDE.md."
-    rc = subprocess.run([CFG["llm_report"], "--input", ev_p, "--report", report, "--task", task,
-                         "--ok-verdict", "Nothing actionable"], cwd=HERE, env=run_env, timeout=1500).returncode
-    if rc != 0 or not os.path.exists(report):
-        with open(report, "w") as f:
-            f.write("# Attacker stories: raw evidence (no model report)\n\nNeeds attention: the report model failed; raw evidence below.\n\n```json\n"
-                    + json.dumps(evidence, indent=1)[:60000] + "\n```\n")
-    verdict = next((l.strip() for l in open(report, errors="replace") if l.strip() and not l.startswith("#")), "")
+    report, verdict, flagged = write_report(new, now, judge_blocked=a.judge_blocked or None)
     save_state()
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
-    alert = worst_unacked >= SEV_RANK["high"] and not verdict.lower().startswith("nothing actionable")
+    # page only when a story the judgement flagged is itself high or critical and not acked as under review
+    alert = any(SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet") for st in flagged)
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
