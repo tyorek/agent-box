@@ -87,7 +87,7 @@ LOCAL_MODEL = os.environ.get("LOCAL_LLM_MODEL", "gemma4:12b-it-qat")
 LOCAL_CALL_TIMEOUT = int(os.environ.get("SUPERVISOR_LOCAL_CALL_TIMEOUT", "180"))  # one model call
 LOCAL_BUDGET_S = int(os.environ.get("SUPERVISOR_LOCAL_BUDGET", "240"))   # whole local answer, then fall back
 LOCAL_STEPS = int(os.environ.get("SUPERVISOR_LOCAL_STEPS", "8"))         # model calls per message
-LOCAL_CTX = int(os.environ.get("SUPERVISOR_LOCAL_CTX", "32768"))         # must match OLLAMA_CONTEXT_LENGTH
+LOCAL_CTX = int(os.environ.get("SUPERVISOR_LOCAL_CTX", "65536"))         # must match OLLAMA_CONTEXT_LENGTH
 AGENTS = os.path.realpath(os.environ.get("SUPERVISOR_AGENTS", f"{HOME}/agents"))
 TOOL_OUT_CHARS = 12000    # per tool result
 TURN_TOOL_CHARS = 60000   # all tool results in one answer (~15-20K tokens)
@@ -1049,7 +1049,7 @@ def run_tool(name, args, user_msg, conv_id="", turn=None):
         return f"ERROR: {name}: {e}"
 
 def local_call(system, messages, tools=None):
-    body = json.dumps({"model": LOCAL_MODEL, "max_tokens": 1500, "temperature": 0.2,
+    body = json.dumps({"model": LOCAL_MODEL, "max_tokens": 2048, "temperature": 0.2,
                        "thinking": {"type": "disabled"}, "system": system,
                        "tools": LOCAL_TOOLS if tools is None else tools, "messages": messages}).encode()
     req = urllib.request.Request(LOCAL_URL + "/v1/messages", data=body, method="POST",
