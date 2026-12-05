@@ -30,7 +30,7 @@ TECHNITIUM=(
 # Edit to taste; CLAUDE.md says what result each one should give.
 PROBES=(
     "192.168.15.9 example.com"
-    "192.168.15.9 dc01.home.arpa"
+    "192.168.15.9 dc01.ad.example.com"
     "10.20.0.9 example.com"
 )
 
