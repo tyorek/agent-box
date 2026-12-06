@@ -12,6 +12,10 @@
 #   fw-edge (OPNsense, since 2026-11-02): pushes /conf/config.xml into incoming/ at 02:05 over a
 #     forced-command key (bin/receive-fw-config). Snapshots stay 0600 (they hold secrets) and are
 #     pruned after 180 days; the model only sees a diff passed through bin/redact-opnsense.
+# HCMS (CT 120) link, RouterOS only: no diff -> no HCMS backup (HCMS's own nightly MikroTik
+#   schedule is off). A diff -> bin/hcms-baseline asks HCMS for a backup and approves it as the new
+#   baseline. If HCMS fails, state/<dev>-hcms-pending stays and every later run retries until it
+#   works, so a missed baseline can't be lost behind a no-change day. Unset HCMS_URL = link off.
 # AUDIT_ONLY=fw-edge skips the RouterOS devices.
 
 set -uo pipefail
@@ -57,9 +61,9 @@ fetch_opnsense() {   # DEVICE
 }
 
 # ---- the one comparison flow every device goes through -------------------------------------
-# audit DEVICE PREFIX EXT NORMALIZER TASK_TEMPLATE  (today's snapshot must already be fetched)
+# audit DEVICE PREFIX EXT NORMALIZER TASK_TEMPLATE [HCMS_HOST]  (today's snapshot must already be fetched)
 audit() {
-    local dev="$1" prefix="$2" ext="$3" norm="$4" task="$5"
+    local dev="$1" prefix="$2" ext="$3" norm="$4" task="$5" hcms_host="${6:-}"
     local state="state/${dev}-last-pulled.txt" new="snapshots/${dev}/${prefix}${TODAY}${ext}"
     local prev_date prev diff report
 
@@ -86,6 +90,25 @@ audit() {
         --ok-verdict "No security-relevant changes" \
         || agent_log "[$dev] no report written for this diff, see logs/run.log" >&2
     echo "$TODAY" > "$state"
+    [ -n "$hcms_host" ] && echo "$TODAY" > "state/${dev}-hcms-pending"
+    return 0
+}
+
+# hcms_sync DEVICE HOST: if a changed config is still waiting for its HCMS baseline, take it now.
+hcms_sync() {
+    local dev="$1" host="$2" pending="state/${dev}-hcms-pending" out rc
+    [ -f "$pending" ] || return 0
+    if [ -z "${HCMS_URL:-}" ]; then
+        agent_log "[$dev] HCMS_URL not set, config change not sent to HCMS"; rm -f "$pending"; return 0
+    fi
+    # agent.env is sourced, not exported: hand the helper only what it needs.
+    out=$(HCMS_URL="$HCMS_URL" HCMS_USER="${HCMS_USER:-}" HCMS_PASSWORD="${HCMS_PASSWORD:-}" \
+          "$AGENTS_DIR/mikrotik-audit/bin/hcms-baseline" "$dev" "$host" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ]; then
+        agent_log "[$dev] $out"; rm -f "$pending"; return 0
+    fi
+    agent_log "[$dev] HCMS baseline not taken (change from $(cat "$pending")), will retry next run: $out" >&2
+    return 1
 }
 
 STATUS=0
@@ -94,7 +117,8 @@ if [ "${AUDIT_ONLY:-}" != "fw-edge" ]; then
         read -r dev hostvar prefix <<< "$entry"
         mkdir -p "snapshots/${dev}"
         { fetch_routeros "$dev" "$hostvar" "$prefix" \
-          && audit "$dev" "$prefix" .rsc normalize_routeros "$ROUTEROS_TASK"; } || STATUS=1
+          && audit "$dev" "$prefix" .rsc normalize_routeros "$ROUTEROS_TASK" "${!hostvar}"; } || STATUS=1
+        [ -n "${!hostvar:-}" ] && { hcms_sync "$dev" "${!hostvar}" || STATUS=1; }
     done
 fi
 # fw-edge snapshots hold secrets: keep everything this subshell writes 0600.

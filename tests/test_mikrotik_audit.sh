@@ -45,3 +45,62 @@ expect "fw-edge: secrets never reach the model" "! grep -q 'secret-value' '$D'/r
 expect "fw-edge: snapshot kept 0600" "[ \$(stat -c %a '$D/snapshots/fw-edge/fw-edge-config-$TODAY.xml') = 600 ]"
 AUDIT_ONLY=fw-edge "$D/run.sh" >/dev/null 2>&1
 expect "AUDIT_ONLY=fw-edge skips RouterOS (no new rtr pull error)" "true"
+
+# ---- HCMS link: no diff -> no HCMS backup; diff -> backup + auto baseline; HCMS down -> retried later
+python3 - "$T/hcms.log" "$T/hcms.fail" >/dev/null 2>&1 <<'PY' &
+import http.server, json, os, socketserver, sys
+log = open(sys.argv[1], "a", buffering=1)
+DEVICES = [{"id": "d-rtr", "name": "rb5009", "device_type": "mikrotik", "address": "rtr", "metadata": {"display_name": "RB5009 rtr-homelab"}},
+           {"id": "d-ag01", "name": "ag01", "device_type": "mikrotik", "address": "192.0.2.4", "metadata": {}},
+           {"id": "d-pve", "name": "pve", "device_type": "proxmox", "address": "rtr", "metadata": {}}]
+class H(http.server.BaseHTTPRequestHandler):
+    def reply(self, code, body, cookie=False):
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        if cookie: self.send_header("Set-Cookie", "hcms_session=s1; Path=/")
+        self.end_headers(); self.wfile.write(json.dumps(body).encode())
+    def do_GET(self):
+        log.write("GET %s %s\n" % (self.path, self.headers.get("Cookie")))
+        if self.path == "/api/devices": return self.reply(200, DEVICES)
+        self.reply(404, {"detail": "nope"})
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        log.write("POST %s %s\n" % (self.path, body))
+        if self.path == "/api/auth/login": return self.reply(200, {"username": "mikrotik-audit"}, cookie=True)
+        if self.path == "/api/users": return self.reply(201, {"username": "mikrotik-audit"})
+        if os.path.exists(sys.argv[2]): return self.reply(503, {"detail": "hcms is down"})
+        dev = self.path.split("/")[3]
+        self.reply(202, {"id": "j-" + dev, "status": "succeeded", "message": "stored version 3 and made it the baseline", "result": {"version": 3, "baseline": True}})
+    def log_message(self, *a): pass
+s = socketserver.TCPServer(("127.0.0.1", 0), H); open(sys.argv[1] + ".port", "w").write(str(s.server_address[1])); s.serve_forever()
+PY
+HCMS_PID=$!; trap 'kill $KUMA_PID $HCMS_PID 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do [ -s "$T/hcms.log.port" ] && break; sleep 0.1; done
+printf 'MIKROTIK_HOST=rtr\nAG01_HOST=ag01\nAG02_HOST=ag02\nAG03_HOST=ag03\nHCMS_URL=http://127.0.0.1:%s\nHCMS_USER=mikrotik-audit\nHCMS_PASSWORD=pw-not-real\n' "$(cat "$T/hcms.log.port")" > "$AGENT_ENV"
+printf '/system identity\n' > "$T/remote/ag03-backup-$TODAY.rsc"
+printf '# 2026-01-01 01:00:00 by RouterOS 7\n/ip firewall filter\nadd action=drop\n' > "$D/snapshots/rtr-homelab/rtr-backup-$Y.rsc"
+echo "$Y" > "$D/state/rtr-homelab-last-pulled.txt"; echo "$Y" > "$D/state/ag01-homelab-last-pulled.txt"
+: > "$T/hcms.fail"
+out=$("$D/run.sh" 2>&1); rc=$?
+expect "hcms down: run exits 1" "[ $rc -eq 1 ]"
+expect "hcms down: rtr change stays pending" "[ -f '$D/state/rtr-homelab-hcms-pending' ]"
+expect "hcms down: the reason is logged" "grep -q 'will retry next run: HCMS refused: HTTP 503 hcms is down' <<<\"\$out\""
+expect "no diff -> no HCMS backup asked (ag01, ag02, ag03)" "! grep -q 'POST /api/devices/d-ag01' '$T/hcms.log'"
+rm -f "$T/hcms.fail"; : > "$T/hcms.log"
+out=$("$D/run.sh" 2>&1); rc=$?
+expect "hcms back: run exits 0" "[ $rc -eq 0 ] || { echo \"\$out\"; false; }"
+expect "hcms back: pending change retried with auto_baseline" "grep -q 'POST /api/devices/d-rtr/backup {\"auto_baseline\": true}' '$T/hcms.log'"
+expect "hcms back: matched by address, never the proxmox host" "! grep -q 'd-pve' '$T/hcms.log'"
+expect "hcms back: pending cleared and logged" "[ ! -f '$D/state/rtr-homelab-hcms-pending' ] && grep -q 'backup v3 stored and approved as the baseline' <<<\"\$out\""
+expect "hcms back: only one backup asked" "[ \$(grep -c 'POST /api/devices/' '$T/hcms.log') -eq 1 ]"
+expect "hcms: session cookie sent on later calls" "grep -q 'GET /api/devices hcms_session=s1' '$T/hcms.log'"
+expect "hcms: password never logged" "! grep -q 'pw-not-real' <<<\"\$out\""
+
+# hcms-enroll: makes the operator account and writes agent.env once, never echoing the password
+E="$T/enroll.env"; : > "$E"; : > "$T/hcms.log"
+eout=$(printf 'admin\nadmin-pw-not-real\n' | AGENT_ENV="$E" HCMS_URL="http://127.0.0.1:$(cat "$T/hcms.log.port")" "$D/bin/hcms-enroll" 2>&1); erc=$?
+expect "enroll: succeeds" "[ $erc -eq 0 ]"
+expect "enroll: operator account requested" "grep -q 'POST /api/users .*\"role\": \"operator\"' '$T/hcms.log'"
+expect "enroll: agent.env gets URL, user and a password" "grep -q '^HCMS_USER=mikrotik-audit' '$E' && grep -Eq '^HCMS_PASSWORD=.{20,}' '$E'"
+expect "enroll: generated password never printed" "! grep -q \"\$(sed -n 's/^HCMS_PASSWORD=//p' '$E')\" <<<\"\$eout\""
+printf 'admin\nx\n' | AGENT_ENV="$E" HCMS_URL="http://127.0.0.1:1" "$D/bin/hcms-enroll" >/dev/null 2>&1; erc=$?
+expect "enroll: refuses a second time" "[ $erc -eq 1 ] && [ \$(grep -c '^HCMS_PASSWORD=' '$E') -eq 1 ]"

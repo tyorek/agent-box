@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""hcms-enroll: one-time setup of the HCMS link for mikrotik-audit (run as root on CT 107).
+
+Reads an HCMS admin username and password from stdin (two lines, so they never sit in argv
+or the shell history), creates the HCMS operator account `mikrotik-audit` with a random
+password, and appends HCMS_URL, HCMS_USER and HCMS_PASSWORD to agent.env. Nobody ever sees
+the generated password. Refuses if agent.env already has HCMS_PASSWORD.
+
+  read -r U; read -rs P; printf '%s\\n%s\\n' "$U" "$P" | pct exec 107 -- .../hcms-enroll
+"""
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import os
+import secrets
+import sys
+import urllib.error
+import urllib.request
+
+URL = os.environ.get("HCMS_URL", "http://192.168.99.12:8741")
+ENV = os.environ.get("AGENT_ENV", "/home/agent/.config/agent.env")
+USER = "mikrotik-audit"
+
+
+def main() -> int:
+    lines = sys.stdin.read().split("\n")
+    if len(lines) < 2 or not lines[0] or not lines[1]:
+        print("give the HCMS admin username and password on stdin, one per line")
+        return 2
+    if os.path.exists(ENV) and any(l.startswith("HCMS_PASSWORD=") for l in open(ENV)):
+        print(f"{ENV} already has HCMS_PASSWORD; nothing done")
+        return 1
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(path: str, body: dict) -> dict:
+        req = urllib.request.Request(URL + path, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})
+        with opener.open(req, timeout=20) as resp:
+            return json.load(resp)
+
+    password = secrets.token_urlsafe(24)
+    try:
+        call("/api/auth/login", {"username": lines[0], "password": lines[1]})
+        call("/api/users", {"username": USER, "password": password, "role": "operator"})
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.load(exc).get("detail")
+        except Exception:
+            detail = exc.reason
+        print(f"HCMS refused: HTTP {exc.code} {detail}")
+        return 1
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"HCMS unreachable at {URL}: {exc}")
+        return 1
+    with open(ENV, "a") as handle:
+        handle.write(f"\n# HCMS link for mikrotik-audit (operator account made by hcms-enroll)\nHCMS_URL={URL}\nHCMS_USER={USER}\nHCMS_PASSWORD={password}\n")
+    print(f"created HCMS operator {USER} and added HCMS_URL/HCMS_USER/HCMS_PASSWORD to {ENV}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

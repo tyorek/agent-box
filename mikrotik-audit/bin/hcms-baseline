@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""hcms-baseline DEVICE HOST
+
+Called by mikrotik-audit/run.sh only when a device's config diff shows a change: asks HCMS
+(CT 120) for a fresh backup of that MikroTik and has HCMS approve it as the new baseline in the
+same job (auto_baseline, honoured because an admin flagged the device in /etc/hcms/inventory.yaml).
+The HCMS account is an operator, so it cannot approve baselines for anything else.
+
+The device is found in HCMS by address (HOST from agent.env), then by short name (ag01 for
+ag01-homelab), then by display_name containing DEVICE.
+
+Env (agent.env): HCMS_URL, HCMS_USER, HCMS_PASSWORD. Optional HCMS_JOB_TIMEOUT (s, 600),
+HCMS_POLL (s, 5). Exit 0 baseline set, 1 failed, 2 not configured.
+"""
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+class Hcms:
+    def __init__(self, url: str) -> None:
+        self.url = url.rstrip("/")
+        # HCMS is on the management LAN: never route it through an http(s)_proxy from the environment.
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+        )
+
+    def call(self, method: str, path: str, body: dict | None = None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={"Content-Type": "application/json"})
+        with self.opener.open(req, timeout=30) as resp:
+            return json.load(resp)
+
+
+def find_device(devices: list[dict], dev: str, host: str) -> dict | None:
+    mikrotiks = [d for d in devices if d.get("device_type") == "mikrotik"]
+    short = dev.split("-")[0]
+    for test in (
+        lambda d: host and d.get("address") == host,
+        lambda d: d.get("name") in (dev, short),
+        lambda d: dev in str((d.get("metadata") or {}).get("display_name") or ""),
+    ):
+        hits = [d for d in mikrotiks if test(d)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print("usage: hcms-baseline DEVICE HOST", file=sys.stderr)
+        return 2
+    dev, host = argv[1], argv[2]
+    url, user, password = (os.environ.get(k, "") for k in ("HCMS_URL", "HCMS_USER", "HCMS_PASSWORD"))
+    if not (url and user and password):
+        print("HCMS_URL, HCMS_USER or HCMS_PASSWORD not set in agent.env")
+        return 2
+    timeout = float(os.environ.get("HCMS_JOB_TIMEOUT", "600"))
+    poll = float(os.environ.get("HCMS_POLL", "5"))
+    api = Hcms(url)
+    try:
+        api.call("POST", "/api/auth/login", {"username": user, "password": password})
+        device = find_device(api.call("GET", "/api/devices"), dev, host)
+        if device is None:
+            print(f"no single MikroTik in HCMS matches {dev} ({host})")
+            return 1
+        name = device.get("name")
+        job = api.call("POST", f"/api/devices/{device['id']}/backup", {"auto_baseline": True})
+        deadline = time.monotonic() + timeout
+        while job.get("status") not in ("succeeded", "failed", "cancelled"):
+            if time.monotonic() > deadline:
+                print(f"HCMS {name}: backup job {job.get('id')} still {job.get('status')} after {int(timeout)}s")
+                return 1
+            time.sleep(poll)
+            job = api.call("GET", f"/api/jobs/{job['id']}")
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.load(exc).get("detail")
+        except Exception:
+            detail = exc.reason
+        print(f"HCMS refused: HTTP {exc.code} {detail}")
+        return 1
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"HCMS unreachable at {url}: {exc}")
+        return 1
+    result = job.get("result") or {}
+    if job.get("status") == "succeeded" and result.get("baseline"):
+        print(f"HCMS {name}: backup v{result.get('version')} stored and approved as the baseline")
+        return 0
+    print(f"HCMS {name}: backup job {job.get('status')}: {job.get('message') or 'no baseline set'}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
