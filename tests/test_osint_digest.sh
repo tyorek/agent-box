@@ -57,3 +57,30 @@ echo ok > "$T/claude-mode"; "$D/run.sh" >/dev/null 2>&1
 expect "held reports older than 3 days are left alone" "[ -e '$D/reports/.held/$old.md' ] && [ -s '$D/reports/$TODAY.md' ]"
 
 expect "supervisor may start osint-digest" "python3 '$AGENTS_DIR/bin/agents' runnable | grep -qx osint-digest"
+
+# osint-digest 0008: a model that is not fully in VRAM stops the run with exit 3
+cat > "$T/ps.py" <<'PY'
+import http.server, json, sys, threading
+mode = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        m = {"gpu": [{"name": "gemma", "size": 1000, "size_vram": 1000}], "cpu": [{"name": "gemma", "size": 1000, "size_vram": 300}], "none": []}[mode]
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({"models": m}).encode())
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()
+PY
+for mode in gpu cpu none; do
+    python3 "$T/ps.py" $mode > "$T/ps.$mode" & PIDS="${PIDS:-} $!"
+done
+sleep 1
+chk() { LOCAL_LLM_URL="http://127.0.0.1:$(head -1 "$T/ps.$1")" python3 - "$ROOT/osint-digest" <<'PY'
+import os, sys; sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[1])
+import osint; osint.CFG["LOCAL_LLM_URL"] = os.environ["LOCAL_LLM_URL"]
+try: osint.gpu_check("test"); print("ok")
+except osint.OnCPU as e: print("cpu", e)
+PY
+}
+expect "0008: model fully in VRAM passes" "[ \"\$(chk gpu)\" = ok ]"
+expect "0008: model 30% in VRAM stops the run" "chk cpu | grep -q '^cpu gemma is 30% in VRAM'"
+expect "0008: nothing loaded yet passes" "[ \"\$(chk none)\" = ok ]"
+kill $PIDS 2>/dev/null

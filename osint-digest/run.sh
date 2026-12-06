@@ -31,6 +31,7 @@ else
     python3 ./osint.py; r=$?
     if [ "$r" -ne 0 ]; then
         rc=$r
+        [ "$r" -eq 3 ] && KUMA_MSG="local model not on the GPU (CPU fallback); stopped early, retried on the next run"
     elif [ -s "$REPORT" ]; then
         # Claude audit gate: nothing the local model wrote is published until Claude has checked it.
         if python3 "$AUDIT" "$REPORT" "reports/.raw/$TODAY.json"; then changed=1; else r=$?; rc=$r; fi
@@ -41,7 +42,7 @@ fi
 latest=$(ls reports/????-??-??.md 2>/dev/null | sort | tail -1)
 [ -n "$changed" ] && [ -n "$latest" ] && { agent_publish "$latest" news.md || true; }
 
-if [ "$rc" -eq 2 ]; then
+if [ "$rc" -eq 2 ] && [ -z "${KUMA_MSG:-}" ]; then
     kind=$(tail -1 "$(dirname "$AUDIT")/audit-log.jsonl" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kind","content"))' 2>/dev/null)
     KUMA_MSG="held for audit (${kind:-unknown}); retried on the next run"
 fi

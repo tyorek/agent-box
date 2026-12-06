@@ -198,5 +198,35 @@
    "section": "primary",
    "url": "https://www.state.gov/rss-feed/press-releases/feed/"
   }
- ]
+ ],
+ "x": {
+  "_comment": "osint-digest 0007 / osint-x-integration 0001-0004. Stage 1: enabled=true runs a dry run only (reports/.x/DATE.json); the judge and report are untouched. Needs X_BEARER_TOKEN in agent.env and a spending cap in the X console. accounts is a DRAFT starter list for the admin to cut and check on x.com before enabling; class is primary or reporter (reporter needs outlet and bucket); anyone not listed is signal.",
+  "enabled": false,
+  "dry_run": true,
+  "max_posts_per_run": 200,
+  "per_story_max": 15,
+  "signal_per_story": 3,
+  "lookback_hours": 26,
+  "text_max": 400,
+  "accounts": [
+   {"handle": "WhiteHouse", "class": "primary"},
+   {"handle": "POTUS", "class": "primary"},
+   {"handle": "StateDept", "class": "primary"},
+   {"handle": "CENTCOM", "class": "primary"},
+   {"handle": "DeptofDefense", "class": "primary"},
+   {"handle": "DHSgov", "class": "primary"},
+   {"handle": "USTreasury", "class": "primary"},
+   {"handle": "federalreserve", "class": "primary"},
+   {"handle": "FBI", "class": "primary"},
+   {"handle": "SpeakerJohnson", "class": "primary"},
+   {"handle": "SenateGOP", "class": "primary"},
+   {"handle": "SenateDems", "class": "primary"},
+   {"handle": "HouseGOP", "class": "primary"},
+   {"handle": "HouseDemocrats", "class": "primary"},
+   {"handle": "NWS", "class": "primary"},
+   {"handle": "IAEAorg", "class": "primary"},
+   {"handle": "NATO", "class": "primary"},
+   {"handle": "UN", "class": "primary"}
+  ]
+ }
 }

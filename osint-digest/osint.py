@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import agentlib  # noqa: E402
 import llmreport as LLM  # noqa: E402
+import xsource as XS  # noqa: E402
 CFG = LLM.load_settings()
 CONF = json.load(open(os.path.join(HERE, "feeds.json")))
 S = CONF["settings"]
@@ -150,6 +151,29 @@ def embed(texts):
         n = math.sqrt(sum(x * x for x in v)) or 1.0
         out.append([x / n for x in v])
     return out
+
+
+class OnCPU(Exception):
+    """The local model is (partly) in system RAM: every judge call would time out (osint-digest 0008)."""
+
+
+def gpu_check(where):
+    """Fail the run at once when ollama reports a loaded model that is not fully in VRAM.
+
+    /api/ps lists loaded models with size and size_vram; size_vram < size means CPU offload, which is
+    what happened when the RTX 5070 fell off the bus on 2026-12-02 (0.19 tokens/s, four hours of
+    timeouts). A model that is not loaded yet, or an unreachable /api/ps, is not judged here: the next
+    call fails or loads normally."""
+    try:
+        with urllib.request.urlopen(CFG["LOCAL_LLM_URL"].rstrip("/") + "/api/ps", timeout=10) as r:
+            models = json.load(r).get("models") or []
+    except Exception:  # noqa: BLE001
+        return
+    for m in models:
+        size, vram = int(m.get("size") or 0), int(m.get("size_vram") or 0)
+        if size and vram < size * 0.98:
+            pct = 100 * vram // size
+            raise OnCPU(f"{m.get('name')} is {pct}% in VRAM ({where}); the GPU is probably off the bus")
 
 
 def dot(a, b):
@@ -295,6 +319,7 @@ def main():
         return 1
     for i in news:
         i["hints"] = attribution(f"{i['title']}. {i['summary']}")
+    gpu_check("start")
     vecs = embed(["clustering: " + i["title"] + ". " + i["summary"][:400] for i in news])
     groups = cluster(vecs, S["cluster_threshold"], S.get("cluster_gap", 0.08))
     wl = CONF.get("watchlist") or []
@@ -314,6 +339,8 @@ def main():
     us = sorted([s for s in stories if not s["world"]], key=lambda s: s["score"], reverse=True)[: S["max_us"]]
     wd = sorted([s for s in stories if s["world"]], key=lambda s: (s["watched"], s["score"]), reverse=True)[: S["max_world"]]
     log(f"{len(groups)} clusters; reporting {len(us)} US and {len(wd)} world stories")
+    # X stage 1 (osint-digest 0007, osint-x-integration 0004): classify posts into reports/.x/ only; never judged.
+    XS.dry_run(us + wd, CONF, os.path.join(HERE, "reports"), agentlib.env_value("X_BEARER_TOKEN"), TODAY.isoformat(), log)
 
     docs = primary_docs()
     docs += [{"src": i["outlet"], "title": i["title"], "url": i["link"], "text": i["summary"][:300], "kind": "release"} for i in prim_feed]
@@ -321,6 +348,7 @@ def main():
 
     stats = {"reasoned": 0, "quick_only": 0, "failed": 0}
     for st in us + wd:
+        gpu_check("before judging a story")
         by_outlet = {}
         for m in sorted(st["members"], key=lambda m: m["date"] or NOW, reverse=True):
             by_outlet.setdefault(m["outlet"], m)  # newest article per outlet: one outlet never counts twice
@@ -420,4 +448,8 @@ def write_report(us, wd, docs, health, stats, nitems):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except OnCPU as e:
+        log(f"STOP: {e}; no report (osint-digest 0008)")
+        sys.exit(3)
