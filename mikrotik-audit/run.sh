@@ -13,9 +13,12 @@
 #     forced-command key (bin/receive-fw-config). Snapshots stay 0600 (they hold secrets) and are
 #     pruned after 180 days; the model only sees a diff passed through bin/redact-opnsense.
 # HCMS (CT 120) link, RouterOS only: no diff -> no HCMS backup (HCMS's own nightly MikroTik
-#   schedule is off). A diff -> bin/hcms-baseline asks HCMS for a backup and approves it as the new
-#   baseline. If HCMS fails, state/<dev>-hcms-pending stays and every later run retries until it
-#   works, so a missed baseline can't be lost behind a no-change day. Unset HCMS_URL = link off.
+#   schedule is off). A diff -> bin/hcms-baseline asks HCMS for a backup. The triage verdict gates
+#   the baseline: only "No security-relevant changes" makes the backup the new approved baseline;
+#   a flagged or missing report stores the backup but leaves approval to a human in HCMS, where the
+#   device then shows drift. If HCMS fails, state/<dev>-hcms-pending (date, auto|review, report)
+#   stays and every later run retries, so a missed backup can't be lost behind a no-change day;
+#   review is sticky until that backup is taken. Unset HCMS_URL = link off.
 # AUDIT_ONLY=fw-edge skips the RouterOS devices.
 
 set -uo pipefail
@@ -90,24 +93,41 @@ audit() {
         --ok-verdict "No security-relevant changes" \
         || agent_log "[$dev] no report written for this diff, see logs/run.log" >&2
     echo "$TODAY" > "$state"
-    [ -n "$hcms_host" ] && echo "$TODAY" > "state/${dev}-hcms-pending"
+    [ -n "$hcms_host" ] || return 0
+    local mode=review pending="state/${dev}-hcms-pending"
+    report_ok "$report" && mode=auto
+    # a change still waiting for review is in the next backup too: never auto-approve over it
+    [ -f "$pending" ] && [ "$(awk '{print $2}' "$pending")" != auto ] && mode=review
+    echo "$TODAY $mode $report" > "$pending"
     return 0
+}
+
+# report_ok REPORT: true only if the report exists and its verdict line is the all-clear.
+report_ok() {
+    [ -s "$1" ] || return 1
+    python3 - "$1" "$AGENTS_DIR/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+from llmreport import is_ok, verdict_line
+sys.exit(0 if is_ok(verdict_line(open(sys.argv[1], encoding="utf-8").read()), ["No security-relevant changes"]) else 1)
+PY
 }
 
 # hcms_sync DEVICE HOST: if a changed config is still waiting for its HCMS baseline, take it now.
 hcms_sync() {
-    local dev="$1" host="$2" pending="state/${dev}-hcms-pending" out rc
+    local dev="$1" host="$2" pending="state/${dev}-hcms-pending" out rc mode flag=()
     [ -f "$pending" ] || return 0
+    mode=$(awk '{print $2}' "$pending"); [ "$mode" = auto ] || flag=(--review)
     if [ -z "${HCMS_URL:-}" ]; then
         agent_log "[$dev] HCMS_URL not set, config change not sent to HCMS"; rm -f "$pending"; return 0
     fi
     # agent.env is sourced, not exported: hand the helper only what it needs.
     out=$(HCMS_URL="$HCMS_URL" HCMS_USER="${HCMS_USER:-}" HCMS_PASSWORD="${HCMS_PASSWORD:-}" \
-          "$AGENTS_DIR/mikrotik-audit/bin/hcms-baseline" "$dev" "$host" 2>&1); rc=$?
+          "$AGENTS_DIR/mikrotik-audit/bin/hcms-baseline" "${flag[@]}" "$dev" "$host" 2>&1); rc=$?
     if [ "$rc" -eq 0 ]; then
         agent_log "[$dev] $out"; rm -f "$pending"; return 0
     fi
-    agent_log "[$dev] HCMS baseline not taken (change from $(cat "$pending")), will retry next run: $out" >&2
+    agent_log "[$dev] HCMS backup not taken (change from $(awk '{print $1}' "$pending")), will retry next run: $out" >&2
     return 1
 }
 

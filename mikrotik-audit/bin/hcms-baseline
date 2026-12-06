@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""hcms-baseline DEVICE HOST
+"""hcms-baseline [--review] DEVICE HOST
 
 Called by mikrotik-audit/run.sh only when a device's config diff shows a change: asks HCMS
 (CT 120) for a fresh backup of that MikroTik and has HCMS approve it as the new baseline in the
 same job (auto_baseline, honoured because an admin flagged the device in /etc/hcms/inventory.yaml).
+With --review (the triage report flagged the change, or there is no report) the backup is stored
+but not approved: a human approves it in HCMS, which shows the device as drifted until then.
 The HCMS account is an operator, so it cannot approve baselines for anything else.
 
 The device is found in HCMS by address (HOST from agent.env), then by short name (ag01 for
 ag01-homelab), then by display_name containing DEVICE.
 
 Env (agent.env): HCMS_URL, HCMS_USER, HCMS_PASSWORD. Optional HCMS_JOB_TIMEOUT (s, 600),
-HCMS_POLL (s, 5). Exit 0 baseline set, 1 failed, 2 not configured.
+HCMS_POLL (s, 5). Exit 0 backup taken (and baseline set unless --review), 1 failed, 2 not configured.
 """
 from __future__ import annotations
 
@@ -37,10 +39,13 @@ def find_device(devices: list[dict], dev: str, host: str) -> dict | None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print("usage: hcms-baseline DEVICE HOST", file=sys.stderr)
+    args = argv[1:]
+    review = "--review" in args
+    args = [a for a in args if a != "--review"]
+    if len(args) != 2:
+        print("usage: hcms-baseline [--review] DEVICE HOST", file=sys.stderr)
         return 2
-    dev, host = argv[1], argv[2]
+    dev, host = args
     url, user, password = (os.environ.get(k, "") for k in ("HCMS_URL", "HCMS_USER", "HCMS_PASSWORD"))
     if not (url and user and password):
         print("HCMS_URL, HCMS_USER or HCMS_PASSWORD not set in agent.env")
@@ -55,7 +60,7 @@ def main(argv: list[str]) -> int:
             print(f"no single MikroTik in HCMS matches {dev} ({host})")
             return 1
         name = device.get("name")
-        job = api.call("POST", f"/api/devices/{device['id']}/backup", {"auto_baseline": True})
+        job = api.call("POST", f"/api/devices/{device['id']}/backup", {"auto_baseline": not review})
         deadline = time.monotonic() + timeout
         while job.get("status") not in ("succeeded", "failed", "cancelled"):
             if time.monotonic() > deadline:
@@ -70,12 +75,14 @@ def main(argv: list[str]) -> int:
         print(f"HCMS unreachable at {url}: {exc}")
         return 1
     result = job.get("result") or {}
+    if job.get("status") == "succeeded" and review:
+        print(f"HCMS {name}: backup v{result.get('version')} stored, NOT approved because the triage report flagged this change (or there was none); review and approve it in HCMS")
+        return 0
     if job.get("status") == "succeeded" and result.get("baseline"):
         print(f"HCMS {name}: backup v{result.get('version')} stored and approved as the baseline")
         return 0
     print(f"HCMS {name}: backup job {job.get('status')}: {job.get('message') or 'no baseline set'}")
     return 1
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

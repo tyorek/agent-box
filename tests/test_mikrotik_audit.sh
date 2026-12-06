@@ -12,7 +12,8 @@ chmod +x "$T/stubs/scp"
 cat > "$AGENTS_DIR/bin/llm-report" <<'SH'
 #!/bin/bash
 while [ $# -gt 0 ]; do case "$1" in --report) r="$2"; shift;; --input) i="$2"; shift;; esac; shift; done
-{ echo "# stub report"; echo "No security-relevant changes"; cat "$i"; } > "$r"
+if grep -q '^+FLAGME' "$i"; then v="Flag: new input accept rule"; else v="No security-relevant changes"; fi
+{ echo "# stub report"; echo "$v"; cat "$i"; } > "$r"
 SH
 chmod +x "$AGENTS_DIR/bin/llm-report"
 mkdir -p "$T/remote" "$D/snapshots/rtr-homelab" "$D/snapshots/ag01-homelab" "$D/state" "$D/incoming" "$D/snapshots/fw-edge"
@@ -105,3 +106,19 @@ expect "enroll: agent.env gets URL, user and a password" "grep -q '^HCMS_USER=mi
 expect "enroll: generated password never printed" "! grep -q \"\$(sed -n 's/^HCMS_PASSWORD=//p' '$E')\" <<<\"\$eout\""
 printf 'admin\nx\n' | AGENT_ENV="$E" HCMS_URL="http://127.0.0.1:1" "$D/bin/hcms-enroll" >/dev/null 2>&1; erc=$?
 expect "enroll: refuses a second time" "[ $erc -eq 1 ] && [ \$(grep -c '^HCMS_PASSWORD=' '$E') -eq 1 ]"
+
+# the triage verdict gates the baseline: a flagged change is backed up but left for review, and stays
+# review even if a later all-clear change lands before HCMS took the backup
+printf '/system identity\n' > "$D/snapshots/ag01-homelab/ag01-backup-$Y.rsc"
+printf '/system identity\nFLAGME\n' > "$T/remote/ag01-backup-$TODAY.rsc"
+echo "$Y" > "$D/state/ag01-homelab-last-pulled.txt"; : > "$T/hcms.fail"
+"$D/run.sh" >/dev/null 2>&1
+expect "flagged change: pending marked review" "grep -q '^$TODAY review reports/ag01-homelab-' '$D/state/ag01-homelab-hcms-pending'"
+printf '/system identity\nFLAGME\nold\n' > "$D/snapshots/ag01-homelab/ag01-backup-$Y.rsc"
+echo "$Y" > "$D/state/ag01-homelab-last-pulled.txt"
+"$D/run.sh" >/dev/null 2>&1
+expect "all-clear change on top of a flagged one stays review" "grep -q ' review ' '$D/state/ag01-homelab-hcms-pending'"
+rm -f "$T/hcms.fail"; : > "$T/hcms.log"
+out=$("$D/run.sh" 2>&1); rc=$?
+expect "flagged change: backup taken without auto_baseline" "grep -q 'POST /api/devices/d-ag01/backup {\"auto_baseline\": false}' '$T/hcms.log'"
+expect "flagged change: logged as left for review, run ok" "[ $rc -eq 0 ] && grep -q 'NOT approved' <<<\"\$out\" && [ ! -f '$D/state/ag01-homelab-hcms-pending' ]"
