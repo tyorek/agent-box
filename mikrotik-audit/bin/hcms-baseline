@@ -14,28 +14,12 @@ HCMS_POLL (s, 5). Exit 0 baseline set, 1 failed, 2 not configured.
 """
 from __future__ import annotations
 
-import http.cookiejar
-import json
 import os
 import sys
 import time
 import urllib.error
-import urllib.request
 
-
-class Hcms:
-    def __init__(self, url: str) -> None:
-        self.url = url.rstrip("/")
-        # HCMS is on the management LAN: never route it through an http(s)_proxy from the environment.
-        self.opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
-        )
-
-    def call(self, method: str, path: str, body: dict | None = None):
-        data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.url + path, data=data, method=method, headers={"Content-Type": "application/json"})
-        with self.opener.open(req, timeout=30) as resp:
-            return json.load(resp)
+from hcms_client import Hcms, http_detail
 
 
 def find_device(devices: list[dict], dev: str, host: str) -> dict | None:
@@ -65,7 +49,7 @@ def main(argv: list[str]) -> int:
     poll = float(os.environ.get("HCMS_POLL", "5"))
     api = Hcms(url)
     try:
-        api.call("POST", "/api/auth/login", {"username": user, "password": password})
+        api.login(user, password)
         device = find_device(api.call("GET", "/api/devices"), dev, host)
         if device is None:
             print(f"no single MikroTik in HCMS matches {dev} ({host})")
@@ -80,11 +64,7 @@ def main(argv: list[str]) -> int:
             time.sleep(poll)
             job = api.call("GET", f"/api/jobs/{job['id']}")
     except urllib.error.HTTPError as exc:
-        try:
-            detail = json.load(exc).get("detail")
-        except Exception:
-            detail = exc.reason
-        print(f"HCMS refused: HTTP {exc.code} {detail}")
+        print(f"HCMS refused: HTTP {exc.code} {http_detail(exc)}")
         return 1
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"HCMS unreachable at {url}: {exc}")

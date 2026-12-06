@@ -10,13 +10,12 @@ the generated password. Refuses if agent.env already has HCMS_PASSWORD.
 """
 from __future__ import annotations
 
-import http.cookiejar
-import json
 import os
 import secrets
 import sys
 import urllib.error
-import urllib.request
+
+from hcms_client import Hcms, http_detail
 
 URL = os.environ.get("HCMS_URL", "http://192.168.99.12:8741")
 ENV = os.environ.get("AGENT_ENV", "/home/agent/.config/agent.env")
@@ -31,25 +30,16 @@ def main() -> int:
     if os.path.exists(ENV) and any(l.startswith("HCMS_PASSWORD=") for l in open(ENV)):
         print(f"{ENV} already has HCMS_PASSWORD; nothing done")
         return 1
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-
-    def call(path: str, body: dict) -> dict:
-        req = urllib.request.Request(URL + path, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})
-        with opener.open(req, timeout=20) as resp:
-            return json.load(resp)
+    api = Hcms(URL)
 
     password = secrets.token_urlsafe(24)
     try:
-        call("/api/auth/login", {"username": lines[0], "password": lines[1]})
-        call("/api/users", {"username": USER, "password": password, "role": "operator"})
+        api.login(lines[0], lines[1])
+        api.call("POST", "/api/users", {"username": USER, "password": password, "role": "operator"})
     except urllib.error.HTTPError as exc:
-        try:
-            detail = json.load(exc).get("detail")
-        except Exception:
-            detail = exc.reason
-        print(f"HCMS refused: HTTP {exc.code} {detail}")
+        print(f"HCMS refused: HTTP {exc.code} {http_detail(exc)}")
         return 1
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"HCMS unreachable at {URL}: {exc}")
         return 1
     with open(ENV, "a") as handle:

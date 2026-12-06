@@ -56,15 +56,16 @@ DEVICES = [{"id": "d-rtr", "name": "rb5009", "device_type": "mikrotik", "address
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self, code, body, cookie=False):
         self.send_response(code); self.send_header("Content-Type", "application/json")
-        if cookie: self.send_header("Set-Cookie", "hcms_session=s1; Path=/")
+        if cookie: self.send_header("Set-Cookie", "hcms_session=s1; HttpOnly; Max-Age=3600; Path=/; SameSite=lax; Secure")  # like production
         self.end_headers(); self.wfile.write(json.dumps(body).encode())
     def do_GET(self):
-        log.write("GET %s %s\n" % (self.path, self.headers.get("Cookie")))
+        log.write("GET %s %s\n" % (self.path, self.headers.get("Authorization")))
         if self.path == "/api/devices": return self.reply(200, DEVICES)
         self.reply(404, {"detail": "nope"})
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         log.write("POST %s %s\n" % (self.path, body))
+        if self.path != "/api/auth/login" and self.headers.get("Authorization") != "Bearer s1": return self.reply(401, {"detail": "authentication required"})
         if self.path == "/api/auth/login": return self.reply(200, {"username": "mikrotik-audit"}, cookie=True)
         if self.path == "/api/users": return self.reply(201, {"username": "mikrotik-audit"})
         if os.path.exists(sys.argv[2]): return self.reply(503, {"detail": "hcms is down"})
@@ -92,7 +93,7 @@ expect "hcms back: pending change retried with auto_baseline" "grep -q 'POST /ap
 expect "hcms back: matched by address, never the proxmox host" "! grep -q 'd-pve' '$T/hcms.log'"
 expect "hcms back: pending cleared and logged" "[ ! -f '$D/state/rtr-homelab-hcms-pending' ] && grep -q 'backup v3 stored and approved as the baseline' <<<\"\$out\""
 expect "hcms back: only one backup asked" "[ \$(grep -c 'POST /api/devices/' '$T/hcms.log') -eq 1 ]"
-expect "hcms: session cookie sent on later calls" "grep -q 'GET /api/devices hcms_session=s1' '$T/hcms.log'"
+expect "hcms: Secure session cookie sent back as a Bearer token over http" "grep -q 'GET /api/devices Bearer s1' '$T/hcms.log'"
 expect "hcms: password never logged" "! grep -q 'pw-not-real' <<<\"\$out\""
 
 # hcms-enroll: makes the operator account and writes agent.env once, never echoing the password
