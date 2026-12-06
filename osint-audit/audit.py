@@ -38,9 +38,10 @@ def record(entry):
         f.write(json.dumps({"date": dt.date.today().isoformat(), **entry}) + "\n")
 
 
-def hold(reason):
-    say(f"HOLD: {reason}")
-    record({"verdict": "hold", "reason": reason})
+def hold(reason, kind="content"):
+    """kind: usage-limit and auth clear on their own, so run.sh re-audits those reports on its next run."""
+    say(f"HOLD ({kind}): {reason}")
+    record({"verdict": "hold", "kind": kind, "reason": reason})
     if MD_PATH and os.path.exists(MD_PATH):
         held = os.path.join(os.path.dirname(MD_PATH), ".held")
         os.makedirs(held, exist_ok=True)
@@ -58,11 +59,11 @@ def ask_claude(bundle):
              "--allowedTools", "WebFetch"],
             input=prompt, capture_output=True, text=True, cwd=HERE, timeout=900)
     except FileNotFoundError:
-        hold("claude CLI not found")
+        hold("claude CLI not found", "setup")
     except subprocess.TimeoutExpired:
-        hold("Claude audit timed out")
+        hold("Claude audit timed out", "timeout")
     if p.returncode != 0:
-        hold(f"claude exited {p.returncode}: {(p.stderr or p.stdout).strip()[:200]}")
+        hold(*claude_error(p))
     try:
         text = json.loads(p.stdout).get("result", "")
         return json.loads(text[text.find("{"): text.rfind("}") + 1])
@@ -70,6 +71,26 @@ def ask_claude(bundle):
         with open(os.path.join(HERE, "last-raw.txt"), "w") as f:
             f.write(p.stdout)
         hold(f"malformed verdict ({e}); raw reply in last-raw.txt")
+
+
+def claude_error(p):
+    """Reason and kind for a failed claude call. The JSON envelope's 'result' holds the real message
+    (e.g. a 5-hour usage limit); the whole output goes to last-error.txt."""
+    out = (p.stdout or "").strip()
+    with open(os.path.join(HERE, "last-error.txt"), "w") as f:
+        f.write(f"exit {p.returncode}\n--- stdout\n{out}\n--- stderr\n{p.stderr or ''}")
+    try:
+        msg = str(json.loads(out).get("result") or "")
+    except Exception:
+        msg = ""
+    msg = (msg or p.stderr or out).strip()
+    if re.search(r"usage limit|limit reached|rate.?limit|resets? (at|in)|\b429\b|overloaded", msg, re.I):
+        kind = "usage-limit"
+    elif re.search(r"authenticat|\b401\b|log ?in|invalid (bearer|api|token)|expired", msg, re.I):
+        kind = "auth"
+    else:
+        kind = "claude-error"
+    return f"claude exited {p.returncode}: {msg[:400]}", kind
 
 
 def validate(v, raw):

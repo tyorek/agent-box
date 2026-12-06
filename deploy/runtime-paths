@@ -19,4 +19,5 @@ anomaly-engine/learn.jsonl
 anomaly-engine/state.db
 osint-audit/audit-log.jsonl
 osint-audit/last-raw.txt
+osint-audit/last-error.txt
 build/

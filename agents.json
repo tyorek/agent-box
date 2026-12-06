@@ -19,8 +19,9 @@
       "supervisor": {"runnable": true, "match": "digest"}
     },
     "osint-digest": {
-      "schedule": "30 4 * * *",
-      "summary": "nightly cross-outlet news digest, audited by Claude before publishing"
+      "schedule": "30 4,10,16 * * *",
+      "summary": "nightly cross-outlet news digest, audited by Claude before publishing; 10:30 and 16:30 retry held audits",
+      "supervisor": {"runnable": true, "match": "osint|news"}
     },
     "anomaly-engine": {
       "schedule": "3-58/5 * * * *",

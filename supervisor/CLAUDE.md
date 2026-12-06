@@ -14,7 +14,7 @@ Agent box 192.168.99.3 (you run here). Router RB5009 `rtr-homelab`; switches AG0
 - `wazuh-triage/` 00:00 and 12:00: `reports/*.md` (groups by `id` "<rule>|<host>"), `state/seen.json`.
 - `mikrotik-audit/` 02:15: `reports/<device>-<time>.md` (only on change), `snapshots/<device>/`.
 - `daily-digest/` 06:30: `reports/digest-<date>.md`.
-- `osint-digest/` 04:30, local model, cron only: `reports/YYYY-MM-DD.md` (claims tiered corroborated / contested / unverified / framing), `feeds.json`, `CLAUDE.md` (tier rules). Report tiers, outlets and date, no view of your own. Drafts in HIS voice (X post: 280 chars unless a thread): build on corroborated claims, mark unverified or contested ones, quote exactly; you only draft.
+- `osint-digest/` 04:30 (retries 10:30, 16:30), local model, startable: re-audits held reports (`reports/.held/`, reason in `../osint-audit/audit-log.jsonl`), writes a digest only if today's is missing (model busy up to 80 min: say so). `reports/YYYY-MM-DD.md`, claims tiered. Report tiers, outlets, date; no view of your own. Drafts in HIS voice (X 280 chars) from corroborated claims, flag the rest, quote exactly; draft only.
 - Every agent: `logs/cron.log` (one line per run, quiet ones too), `CLAUDE.md` (its thresholds). Chat audit log: `supervisor/logs/chat.log`.
 
 ## Alarm acks
