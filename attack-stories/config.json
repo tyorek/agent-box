@@ -44,11 +44,13 @@
     "::"
   ],
   "ignore_test_hosts": [
-    "P6-TEST"
+    "P6-TEST",
+    "DC-TEST"
   ],
   "ignore_test_users": [
     "p4test",
-    "p6test"
+    "p6test",
+    "TRUSTTEST$"
   ],
   "_suppress_doc": "Known false positives dropped before grouping. Keys in an entry must all match: rule, desc_regex, ip_regex.",
   "suppress": [
@@ -83,5 +85,34 @@
   ],
   "blocked_detectors": [
     "dmz_firewall_block"
-  ]
+  ],
+  "_test_doc": "Synthetic rule-test events (test-inject.py, machine-trust-test-inject.py) use these names; they never join a story (attack-stories 0009, 2026-12-07).",
+  "_hcms_upgrade_quiet_doc": "attack-stories 0010: drop Wazuh file-integrity alerts under package paths on a host from the start of an HCMS upgrade_apply job that included it until hours_after its end (the next syscheck scan reports the upgrade). Needs HCMS_URL/USER/PASSWORD in agent.env (the mikrotik-audit operator account); if HCMS can't be reached nothing is dropped.",
+  "hcms_upgrade_quiet": {
+    "enabled": true,
+    "hours_after": 13,
+    "rules": [
+      "550",
+      "553",
+      "554"
+    ],
+    "path_prefixes": [
+      "/usr/",
+      "/bin/",
+      "/sbin/",
+      "/lib/",
+      "/lib64/",
+      "/boot/",
+      "/var/lib/dpkg/",
+      "/etc/ssl/certs/",
+      "/etc/ca-certificates/",
+      "/etc/alternatives/"
+    ],
+    "agent_names": {
+      "buauth": "bauth",
+      "agents": "claude_agents",
+      "pve": "proxmox",
+      "wazuh": "siem"
+    }
+  }
 }

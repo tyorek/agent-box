@@ -469,11 +469,28 @@ def process_eve():
 
 # ---------------------------------------------------------------- flows
 
-def allow_match(src, dst, dport, proto):
+
+def resolver_upstream(sa, da, dp):
+    """anomaly-engine 0014: a DMZ resolver querying one of its pinned upstream forwarders (not exfiltration)."""
+    u = CFG.get("dns_upstream", {})
+    return sa in u.get("resolvers", []) and da in u.get("upstreams", []) and int(dp or 0) in u.get("ports", [])
+
+def allow_match(src, dst, dport, proto, sport=None):
+    """True when an allow-list entry (fw-edge rules) covers the flow. Ports 0/0 on TCP/UDP are the non-first fragments
+    of a larger datagram (NetFlow has no port for them, e.g. buauth's long syslog lines): they match on addresses and
+    protocol alone (anomaly-engine 0013, 2026-12-07)."""
+    frag = dport == 0 and sport in (0, None) and proto in ("TCP", "UDP")
     for a in CFG["dmz_internal_allow"]:
-        if src in a["src"] and dst in a["dst"] and dport in a["ports"] and (a["proto"] == "ANY" or a["proto"] == proto):
+        if src in a["src"] and dst in a["dst"] and (frag or dport in a["ports"]) and (a["proto"] == "ANY" or a["proto"] == proto):
             return True
     return False
+
+
+def unanswered(r, first):
+    """A TCP flow with no flow back in the same file never got a SYN-ACK: fw-edge dropped it (filterlog reports that
+    as dmz_firewall_block) or nothing listened. It is an attempt, not a connection (anomaly-engine 0013)."""
+    ts, sa, da, sp, dp, pr = r[:6]
+    return pr == "TCP" and (da, sa, dp, sp, pr) not in first
 
 PROTO = {"6": "TCP", "17": "UDP", "1": "ICMP", "58": "ICMP6", "47": "GRE", "50": "ESP"}
 
@@ -547,7 +564,7 @@ def process_flows(exporter):
             if exporter == "fw-edge":
                 if init and ca == "dmz" and cb == "internal":
                     fan.setdefault(sa, set()).add(da)
-                    if not allow_match(sa, da, dp, pr):
+                    if not allow_match(sa, da, dp, pr, sp) and not unanswered(r, first):
                         proxy = CFG["dmz_proxies"].get(sa)
                         router = da in CFG["router_addresses"]
                         det = "dmz_proxy_internal_connection" if (proxy or router) else "dmz_internal_connection"
@@ -556,7 +573,8 @@ def process_flows(exporter):
                               "dst_is_router": router, "src_role": proxy or "dmz host"},
                              dkey=f"dic|{sa}|{da}|{dp}|{pr}", ts=ts)
                 if init and ca == "dmz" and cb == "internet":
-                    bump("dmz_bytes_out", sa, ts, byt)
+                    if not resolver_upstream(sa, da, dp):
+                        bump("dmz_bytes_out", sa, ts, byt)
                     if dp not in (80, 443, 53, 853, 123):
                         first_seen("first_seen_outbound_port", sa, f"{dp}/{pr}", ts,
                                    f"{sa} connected out on a port never seen from it before: {da}:{dp}/{pr}",

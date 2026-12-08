@@ -44,6 +44,7 @@ TECH_TACTICS = {
     "T1048": ["Exfiltration"], "T1562": ["Defense Evasion"],
 }
 SEV_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+QUIETED = [0]  # FIM alerts dropped by hcms_upgrade_quiet this run
 
 
 # ---------------------------------------------------------------- input
@@ -61,13 +62,60 @@ def indexer_search(e, q):
     return json.load(urllib.request.urlopen(req, timeout=60, context=ctx))
 
 
-def indexer_alerts(e, hours):
+def hcms_upgrade_windows(e):
+    """attack-stories 0010: hosts HCMS patched, with the time a file-integrity scan may still report it. For each
+    finished, non-dry-run upgrade_apply job: [started_at, finished_at + hours_after] for every device in it, keyed by
+    Wazuh agent name (lowercase; agent_names maps HCMS names that differ). Any HCMS failure means no quiet windows."""
+    q = CFG.get("hcms_upgrade_quiet") or {}
+    url, user, pw = (e.get(k, "") for k in ("HCMS_URL", "HCMS_USER", "HCMS_PASSWORD"))
+    if not q.get("enabled") or not (url and user and pw):
+        return {}
+    try:
+        sys.path.insert(0, os.path.join(HERE, "..", "mikrotik-audit", "bin"))
+        from hcms_client import Hcms  # noqa: E402
+        h = Hcms(url); h.login(user, pw)
+        names = {d["id"]: d["name"] for d in h.call("GET", "/api/devices")}
+        jobs = h.call("GET", "/api/jobs?limit=200")
+    except Exception as x:  # noqa: BLE001 -- quiet windows are an optimisation, never a reason to fail
+        print(f"hcms upgrade windows unavailable ({type(x).__name__}); FIM events are not quieted this run", file=sys.stderr)
+        return {}
+    alias = {k.lower(): v.lower() for k, v in (q.get("agent_names") or {}).items()}
+    after = dt.timedelta(hours=float(q.get("hours_after", 13)))
+    win = {}
+    for j in jobs if isinstance(jobs, list) else []:
+        if j.get("kind") != "upgrade_apply" or j.get("dry_run") or j.get("status") not in ("succeeded", "failed"):
+            continue
+        start, end = parse_ts(j.get("started_at")), parse_ts(j.get("finished_at"))
+        if not start or not end:
+            continue
+        ids = (j.get("payload") or {}).get("device_ids") or ([j["device_id"]] if j.get("device_id") else [])
+        for i in ids:
+            n = str(names.get(i, "")).lower()
+            if n:
+                win.setdefault(alias.get(n, n), []).append((start, end + after))
+    return win
+
+
+def upgrade_quiet(s, rule, windows):
+    """True for a file-integrity alert under a package path on a host inside one of its HCMS upgrade windows."""
+    q = CFG.get("hcms_upgrade_quiet") or {}
+    if not windows or str(rule.get("id")) not in q.get("rules", []):
+        return False
+    path = ((s.get("syscheck") or {}).get("path") or "")
+    if not path.startswith(tuple(q.get("path_prefixes", []))):
+        return False
+    t = parse_ts(s.get("@timestamp"))
+    host = str((s.get("agent") or {}).get("name", "")).lower()
+    return bool(t) and any(a <= t <= b for a, b in windows.get(host, []))
+
+
+def indexer_alerts(e, hours, windows=None):
     q = {"size": 3000, "sort": [{"@timestamp": "asc"}],
          "_source": ["@timestamp", "rule.id", "rule.level", "rule.description", "rule.mitre", "rule.groups",
                      "agent.name", "location", "data.srcip", "data.src_ip", "data.dstuser", "data.srcuser",
                      "data.win.system.computer", "data.win.system.eventID", "data.win.eventdata.ipAddress",
                      "data.win.eventdata.targetUserName", "data.win.eventdata.subjectUserName",
-                     "data.win.eventdata.workstationName", "data.mikrotik.object", "data.url", "data.id", "data.npm.host"],
+                     "data.win.eventdata.workstationName", "data.mikrotik.object", "data.url", "data.id", "data.npm.host", "syscheck.path"],
          "query": {"bool": {"filter": [{"range": {"@timestamp": {"gte": f"now-{hours}h"}}},
                                        {"range": {"rule.level": {"gte": CFG["min_level"]}}},
                                        {"exists": {"field": "rule.mitre.id"}}]}}}
@@ -76,11 +124,15 @@ def indexer_alerts(e, hours):
     for h in hits:
         s = h["_source"]; r = s.get("rule", {}); d = s.get("data", {}) or {}
         w = d.get("win", {}) or {}; ws, wd = w.get("system", {}) or {}, w.get("eventdata", {}) or {}
-        if ws.get("computer") in CFG["ignore_test_hosts"] or d.get("dstuser") in CFG["ignore_test_users"]:
+        if ws.get("computer") in CFG["ignore_test_hosts"] or d.get("dstuser") in CFG["ignore_test_users"] \
+                or wd.get("targetUserName") in CFG["ignore_test_users"]:
             continue
         m = r.get("mitre", {}) or {}
         ips = [x for x in [d.get("srcip"), d.get("src_ip"), wd.get("ipAddress")] if x]
         if suppressed(r, ips):
+            continue
+        if upgrade_quiet(s, r, windows):
+            QUIETED[0] += 1
             continue
         ov = CFG.get("rule_overrides", {}).get(str(r.get("id")), {})
         out.append({
@@ -347,7 +399,8 @@ def hourly_series(e, events_week, days=7):
                                                   {"range": {"rule.level": {"gte": CFG["min_level"]}}},
                                                   {"exists": {"field": "rule.mitre.id"}}],
                                        "must_not": [{"terms": {"data.win.system.computer": CFG["ignore_test_hosts"]}},
-                                                    {"terms": {"data.dstuser": CFG["ignore_test_users"]}}]}},
+                                                    {"terms": {"data.dstuser": CFG["ignore_test_users"]}},
+                                                    {"terms": {"data.win.eventdata.targetUserName": CFG["ignore_test_users"]}}]}},
          "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1h", "time_zone": "UTC"}}}}
     for b in indexer_search(e, q)["aggregations"]["h"]["buckets"]:
         k = b["key_as_string"][:13]
@@ -566,7 +619,9 @@ def main():
     ap.add_argument("--judge-blocked", action="store_true", help="judge all-blocked stories too, this run only")
     a = ap.parse_args()
     e = env()
-    events = indexer_alerts(e, a.hours) + engine_findings(a.hours)
+    events = indexer_alerts(e, a.hours, hcms_upgrade_windows(e)) + engine_findings(a.hours)
+    if QUIETED[0]:
+        print(f"quieted {QUIETED[0]} file-integrity alerts inside HCMS upgrade windows (attack-stories 0010)", file=sys.stderr)
     state_p = os.path.join(HERE, "state.json")
     state = json.load(open(state_p)) if os.path.exists(state_p) else {}
     # Event fingerprints (wazuh:<doc id>, engine:<line hash>) already judged in an earlier run, with the event time and

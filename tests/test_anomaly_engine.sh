@@ -1,0 +1,43 @@
+#!/bin/bash
+# anomaly-engine 0013 (2026-12-07): fragments of an allowed datagram and blocked/unanswered TCP attempts are not
+# DMZ-to-internal "connections"; the allow-list includes fw-edge 1037 (NPM -> HCMS). Offline, on a copy.
+. "$(dirname "$0")/lib.sh"
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 - <<'PY'
+import json, engine as E
+r = {}
+r["frag_syslog"] = E.allow_match("10.20.0.9", "192.168.99.11", 0, "UDP", 0)          # buauth syslog fragments (1051)
+r["frag_other_dst"] = E.allow_match("10.20.0.9", "192.168.99.12", 0, "UDP", 0)        # no rule for that pair
+r["port0_with_sport"] = E.allow_match("10.20.0.9", "192.168.99.11", 0, "UDP", 5000)   # not a fragment
+r["npm_hcms"] = E.allow_match("10.20.0.2", "192.168.99.12", 8741, "TCP", 43520)        # rule 1037
+r["npm_secnode"] = E.allow_match("10.20.0.2", "192.168.15.10", 9090, "TCP", 40000)     # no rule for NPM (caddy only)
+syn = (1.0, "10.20.0.2", "192.168.15.10", 40000, 9090, "TCP", "......S.", 1, 60)
+est = (1.0, "10.20.0.2", "192.168.99.12", 43520, 8741, "TCP", "...AP.SF", 9, 900)
+back = (1.1, "192.168.99.12", "10.20.0.2", 8741, 43520, "TCP", "...AP.SF", 7, 700)
+_, first = E.initiators([syn, est, back])
+r["syn_only_unanswered"] = E.unanswered(syn, first)
+r["answered"] = E.unanswered(est, first)
+r["udp_never_unanswered"] = E.unanswered((1.0, "10.20.0.9", "192.168.99.11", 1, 514, "UDP", "", 1, 100), first)
+print(json.dumps(r))
+PY
+)
+j() { python3 -c "import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])" "$out" "$1"; }
+expect "fragments of an allowed UDP pair are allowed" "[ \"\$(j frag_syslog)\" = True ]"
+expect "fragments to a pair with no rule are not" "[ \"\$(j frag_other_dst)\" = False ]"
+expect "port 0 with a source port is not a fragment" "[ \"\$(j port0_with_sport)\" = False ]"
+expect "NPM -> HCMS 8741 is allowed (fw-edge 1037)" "[ \"\$(j npm_hcms)\" = True ]"
+expect "NPM -> secnodetls 9090 is still outside the allow-list" "[ \"\$(j npm_secnode)\" = False ]"
+expect "a SYN with no flow back is an unanswered attempt" "[ \"\$(j syn_only_unanswered)\" = True ]"
+expect "an answered TCP flow is a connection" "[ \"\$(j answered)\" = False ]"
+expect "UDP is never treated as unanswered" "[ \"\$(j udp_never_unanswered)\" = False ]"
+
+# anomaly-engine 0014 (2026-12-07): resolver -> pinned upstream DNS is not DMZ bytes out; anything else still is.
+out2=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+print(json.dumps([E.resolver_upstream("10.20.0.13","9.9.9.9",53), E.resolver_upstream("10.20.0.14","1.1.1.1",853),
+  E.resolver_upstream("10.20.0.13","9.9.9.9",443), E.resolver_upstream("10.20.0.13","203.0.113.53",53),
+  E.resolver_upstream("10.20.0.2","8.8.8.8",53)]))')
+expect "bunode1 -> Quad9 53 is resolver upstream" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[0])')\" = True ]"
+expect "bunode2 -> Cloudflare 853 is resolver upstream" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[1])')\" = True ]"
+expect "a resolver on 443 still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[2])')\" = False ]"
+expect "a resolver to an unknown DNS server still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[3])')\" = False ]"
+expect "NPM querying DNS out still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[4])')\" = False ]"

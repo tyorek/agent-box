@@ -48,13 +48,19 @@
     "10.20.0.2": "npm (pibox)",
     "10.20.0.7": "caddy"
   },
+  "_dns_upstream_doc": "anomaly-engine 0014 (2026-12-07): the DMZ resolvers' own queries to their pinned upstream forwarders are their job, not exfiltration; they are left out of dmz_bytes_out only for these exact resolver/upstream/port triples. Story 78412952ea (bunode1, 2026-12-07 02:00 CST) was ~97 KB of UDP 53 to these upstreams.",
+  "dns_upstream": {
+    "resolvers": ["10.20.0.9", "10.20.0.13", "10.20.0.14"],
+    "upstreams": ["9.9.9.9", "149.112.112.112", "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "208.67.222.222", "208.67.220.220"],
+    "ports": [53, 853]
+  },
   "_router_doc": "RB5009 addresses a DMZ host should never reach except caddy -> 192.168.5.1:80. Confirmed ones only; add the other bridge gateways.",
   "router_addresses": [
     "192.168.5.1",
     "192.168.99.1",
     "172.16.255.2"
   ],
-  "_allow_doc": "DMZ-initiated connections to internal hosts that fw-edge rules 1030-1055 permit (exported 2026-11-23).",
+  "_allow_doc": "DMZ-initiated connections to internal hosts that fw-edge rules 1030-1055 permit (exported 2026-11-23; 1037 added 2026-12-07 from the live rule list).",
   "dmz_internal_allow": [
     {
       "src": [
@@ -147,6 +153,19 @@
       ],
       "proto": "TCP",
       "rule": 1040
+    },
+    {
+      "src": [
+        "10.20.0.2"
+      ],
+      "dst": [
+        "192.168.99.12"
+      ],
+      "ports": [
+        8741
+      ],
+      "proto": "TCP",
+      "rule": 1037
     },
     {
       "src": [
