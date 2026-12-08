@@ -115,7 +115,8 @@ def indexer_alerts(e, hours, windows=None):
                      "agent.name", "location", "data.srcip", "data.src_ip", "data.dstuser", "data.srcuser",
                      "data.win.system.computer", "data.win.system.eventID", "data.win.eventdata.ipAddress",
                      "data.win.eventdata.targetUserName", "data.win.eventdata.subjectUserName",
-                     "data.win.eventdata.workstationName", "data.mikrotik.object", "data.url", "data.id", "data.npm.host", "syscheck.path"],
+                     "data.win.eventdata.workstationName", "data.mikrotik.object", "data.url", "data.id", "data.npm.host", "syscheck.path",
+                     "syscheck.value_name", "data.win.eventdata.serviceName", "data.win.eventdata.imagePath"],
          "query": {"bool": {"filter": [{"range": {"@timestamp": {"gte": f"now-{hours}h"}}},
                                        {"range": {"rule.level": {"gte": CFG["min_level"]}}},
                                        {"exists": {"field": "rule.mitre.id"}}]}}}
@@ -129,7 +130,7 @@ def indexer_alerts(e, hours, windows=None):
             continue
         m = r.get("mitre", {}) or {}
         ips = [x for x in [d.get("srcip"), d.get("src_ip"), wd.get("ipAddress")] if x]
-        if suppressed(r, ips):
+        if suppressed(r, ips) or app_quiet(s, r):
             continue
         if upgrade_quiet(s, r, windows):
             QUIETED[0] += 1
@@ -158,6 +159,25 @@ def outcome_of(rule, data):
     if data.get("url") and status in CFG.get("blocked_status", []):  # NPM access log (url + status in "id")
         return "blocked"
     return ""
+
+
+def app_quiet(s, rule):
+    """Config "app_quiet": known software on named hosts. An entry drops an alert only when its agent is listed and
+    one match has the rule id and every field regex (dotted _source path, whole value, case ignored)."""
+    def field(path):
+        v = s
+        for k in path.split("."):
+            v = v.get(k) if isinstance(v, dict) else None
+        return v
+    agent = (s.get("agent") or {}).get("name")
+    for a in CFG.get("app_quiet", []):
+        if agent not in a.get("agents", []):
+            continue
+        for m in a.get("matches", []):
+            if str(rule.get("id")) in m["rules"] and m.get("fields") and all(
+                    isinstance(field(k), str) and re.fullmatch(x, field(k), re.I) for k, x in m["fields"].items()):
+                return True
+    return False
 
 
 def suppressed(rule, ips):

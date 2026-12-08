@@ -60,6 +60,62 @@
       "_why": "Sigma public-IP logon rules fired on the LAN's own GUAs before sigma2wazuh local_filters went in (v7, 2026-11-24 06:13 UTC)"
     }
   ],
+  "_app_quiet_doc": "attack-stories 0011: software the admin runs on named hosts. Dropped only when agent, rule id and every field regex match.",
+  "app_quiet": [
+    {
+      "name": "Tom Clancy's The Division 2",
+      "agents": [
+        "DESKTOP-K49Q9G5",
+        "desktop-01"
+      ],
+      "matches": [
+        {
+          "rules": [
+            "61138"
+          ],
+          "fields": {
+            "data.win.eventdata.serviceName": "EasyAntiCheat_EOSSys",
+            "data.win.eventdata.imagePath": "C:\\\\+Program Files \\(x86\\)\\\\+EasyAntiCheat_EOS\\\\+EasyAntiCheat_EOS\\.sys"
+          }
+        },
+        {
+          "rules": [
+            "594",
+            "597",
+            "598",
+            "750",
+            "751",
+            "752"
+          ],
+          "fields": {
+            "syscheck.path": ".*\\\\+Services\\\\+EasyAntiCheat_EOS(\\\\+.*)?"
+          }
+        },
+        {
+          "rules": [
+            "750",
+            "751",
+            "752"
+          ],
+          "fields": {
+            "syscheck.path": ".*\\\\+bam\\\\+State\\\\+UserSettings\\\\+.*",
+            "syscheck.value_name": ".*\\\\+steamapps\\\\+common\\\\+Tom Clancy's The Division 2\\\\+[^\\\\]+\\.exe"
+          }
+        },
+        {
+          "rules": [
+            "750",
+            "751",
+            "752"
+          ],
+          "fields": {
+            "syscheck.path": ".*\\\\+bam\\\\+State\\\\+UserSettings\\\\+.*",
+            "syscheck.value_name": ".*\\\\+Program Files \\(x86\\)\\\\+Ubisoft\\\\+Ubisoft Game Launcher\\\\+upc\\.exe"
+          }
+        }
+      ]
+    }
+  ],
   "_overrides_doc": "Per-rule level/technique overrides for scoring only. Wazuh tags 87702 (pfSense block burst) T1110, which turns every blocked burst into Credential Access.",
   "rule_overrides": {
     "87702": {
