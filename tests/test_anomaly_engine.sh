@@ -41,3 +41,18 @@ expect "bunode2 -> Cloudflare 853 is resolver upstream" "[ \"\$(echo '$out2' | p
 expect "a resolver on 443 still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[2])')\" = False ]"
 expect "a resolver to an unknown DNS server still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[3])')\" = False ]"
 expect "NPM querying DNS out still counts" "[ \"\$(echo '$out2' | python3 -c 'import json,sys;print(json.load(sys.stdin)[4])')\" = False ]"
+
+# anomaly-engine 0015 (2026-12-08): "port unreachable" for a late DC02 answer is not a connection; other ICMP is.
+out3=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import engine as E
+B, D = "10.20.0.9", "192.168.20.6"
+ans = (100.0, D, B, 53, 39816, "UDP", "", 1, 354)
+big = (100.0, D, B, 53, 39817, "UDP", "", 1, 900)
+other = (100.0, D, B, 4444, 39818, "UDP", "", 1, 200)
+icmp = lambda ts, byt, pkt=1, dst=D: (ts, B, dst, 0, 0, "ICMP", "", pkt, byt)
+rows = [ans, big, other]
+f = E.icmp_unreachable_reply
+print(*[int(x) for x in (f(icmp(100.0, 382), rows), f(icmp(101.0, 576), rows), f(icmp(100.0, 84), rows),
+  f(icmp(110.0, 382), rows), f(icmp(99.0, 382), rows), f(icmp(100.0, 228), rows), f(icmp(100.0, 382, 2), rows),
+  f(icmp(100.0, 382, dst="192.168.20.7"), rows))])')
+expect "only the unreachable for an allowed DNS answer is skipped" "[ '$out3' = '1 1 0 0 0 0 0 0' ]"

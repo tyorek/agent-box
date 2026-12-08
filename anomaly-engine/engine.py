@@ -486,6 +486,17 @@ def allow_match(src, dst, dport, proto, sport=None):
     return False
 
 
+def icmp_unreachable_reply(r, rows):
+    """anomaly-engine 0015: a DMZ host rejecting a late UDP answer ("port unreachable") is not a connection. This
+    exporter writes every ICMP type as 0.0, so match by size and time: one IPv4 ICMP packet carrying one UDP packet
+    (+28 bytes, quoted up to 576) that an allow-listed port sent it at most 2 seconds earlier."""
+    ts, sa, da, sp, dp, pr, flg, pkt, byt = r
+    if pr != "ICMP" or pkt != 1 or ":" in sa:
+        return False
+    return any(o[1] == da and o[2] == sa and o[5] == "UDP" and o[7] == 1 and o[3] > 0 and 0 <= ts - o[0] <= 2
+               and byt == min(o[8] + 28, 576) and allow_match(sa, da, o[3], "UDP", o[4]) for o in rows)
+
+
 def unanswered(r, first):
     """A TCP flow with no flow back in the same file never got a SYN-ACK: fw-edge dropped it (filterlog reports that
     as dmz_firewall_block) or nothing listened. It is an attempt, not a connection (anomaly-engine 0013)."""
@@ -564,7 +575,7 @@ def process_flows(exporter):
             if exporter == "fw-edge":
                 if init and ca == "dmz" and cb == "internal":
                     fan.setdefault(sa, set()).add(da)
-                    if not allow_match(sa, da, dp, pr, sp) and not unanswered(r, first):
+                    if not allow_match(sa, da, dp, pr, sp) and not unanswered(r, first) and not icmp_unreachable_reply(r, rows):
                         proxy = CFG["dmz_proxies"].get(sa)
                         router = da in CFG["router_addresses"]
                         det = "dmz_proxy_internal_connection" if (proxy or router) else "dmz_internal_connection"
