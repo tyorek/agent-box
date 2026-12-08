@@ -50,8 +50,8 @@
   },
   "_dns_upstream_doc": "anomaly-engine 0014 (2026-12-07): the DMZ resolvers' own queries to their pinned upstream forwarders are their job, not exfiltration; they are left out of dmz_bytes_out only for these exact resolver/upstream/port triples. Story 78412952ea (bunode1, 2026-12-07 02:00 CST) was ~97 KB of UDP 53 to these upstreams.",
   "dns_upstream": {
-    "resolvers": ["10.20.0.9", "10.20.0.13", "10.20.0.14"],
-    "upstreams": ["9.9.9.9", "149.112.112.112", "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "208.67.222.222", "208.67.220.220"],
+    "resolvers": ["10.20.0.9", "10.20.0.13", "10.20.0.14", "2001:db8:4a00:1f01:216:3eff:fe0e:c59", "2001:db8:4a00:1f01:216:3eff:fe0e:458d", "2001:db8:4a00:1f01:216:3eff:fefd:c36a"],
+    "upstreams": ["9.9.9.9", "149.112.112.112", "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "208.67.222.222", "208.67.220.220", "2620:fe::fe", "2620:fe::9", "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8888", "2001:4860:4860::8844", "2620:119:35::35", "2620:119:53::53"],
     "ports": [53, 853]
   },
   "_router_doc": "RB5009 addresses a DMZ host should never reach except caddy -> 192.168.5.1:80. Confirmed ones only; add the other bridge gateways.",

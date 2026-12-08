@@ -56,3 +56,11 @@ print(*[int(x) for x in (f(icmp(100.0, 382), rows), f(icmp(101.0, 576), rows), f
   f(icmp(110.0, 382), rows), f(icmp(99.0, 382), rows), f(icmp(100.0, 228), rows), f(icmp(100.0, 382, 2), rows),
   f(icmp(100.0, 382, dst="192.168.20.7"), rows))])')
 expect "only the unreachable for an allowed DNS answer is skipped" "[ '$out3' = '1 1 0 0 0 0 0 0' ]"
+
+# anomaly-engine 0016 (2026-12-08): the same exemption over IPv6; ICMPv6 and other destinations still count.
+out4=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import engine as E
+g = E.CFG["dns_upstream"]["resolvers"][4]
+f = E.resolver_upstream
+print(*[int(x) for x in (f(g, "2620:fe::fe", 53), f(g, "2620:119:53::53", 853), f(g, "2620:fe::fe", 0), f(g, "2001:db8::53", 53))])')
+expect "resolver IPv6 DNS to pinned upstreams is skipped, the rest counts" "[ '$out4' = '1 1 0 0' ]"
