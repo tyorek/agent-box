@@ -16,3 +16,5 @@ for i in 1 2 3 4 5; do touch -d "2026-11-0$i" "$B/agents-before-x$i.tgz" "$B/age
 prune_backups "$B" 3 >/dev/null
 expect "prune keeps the newest three backups" "[ \$(ls '$B'/*.tgz | wc -l) -eq 3 ] && [ -e '$B/agents-before-x5.tgz' ] && [ ! -e '$B/agents-before-x1.tgz' ]"
 expect "prune removes the crontab beside a pruned backup" "[ ! -e '$B/agents-before-x1.tgz.crontab' ]"
+a=$(supervisor_code "$S"); echo "# x" >> "$S/lib/agentlib.py"
+expect "a lib change counts as new supervisor code" "[ '$a' != \"\$(supervisor_code '$S')\" ]"
