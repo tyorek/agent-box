@@ -64,3 +64,10 @@ g = E.CFG["dns_upstream"]["resolvers"][4]
 f = E.resolver_upstream
 print(*[int(x) for x in (f(g, "2620:fe::fe", 53), f(g, "2620:119:53::53", 853), f(g, "2620:fe::fe", 0), f(g, "2001:db8::53", 53))])')
 expect "resolver IPv6 DNS to pinned upstreams is skipped, the rest counts" "[ '$out4' = '1 1 0 0' ]"
+out=$(AGENTS_DIR="$AGENTS_DIR" python3 -c '
+import os, sys, json
+sys.path.insert(0, os.environ["AGENTS_DIR"] + "/anomaly-engine"); import engine as E
+f = E.resolver_upstream
+print(json.dumps([f("10.20.0.13","9.9.9.9",0,"ICMP"), f(E.CFG["dns_upstream"]["resolvers"][4],"2620:fe::fe",0,"ICMP6"),
+  f("10.20.0.13","203.0.113.53",0,"ICMP"), f("10.20.0.2","9.9.9.9",0,"ICMP"), f("10.20.0.13","9.9.9.9",443,"TCP")]))')
+expect "resolver ICMP to a pinned upstream is left out; nothing else is" "[ '$out' = '[true, true, false, false, false]' ]"

@@ -470,10 +470,13 @@ def process_eve():
 # ---------------------------------------------------------------- flows
 
 
-def resolver_upstream(sa, da, dp):
-    """anomaly-engine 0014: a DMZ resolver querying one of its pinned upstream forwarders (not exfiltration)."""
+def resolver_upstream(sa, da, dp, proto=None):
+    """anomaly-engine 0014/0017: a DMZ resolver querying, or exchanging ICMP with, one of its pinned upstream
+    forwarders (not exfiltration)."""
     u = CFG.get("dns_upstream", {})
-    return sa in u.get("resolvers", []) and da in u.get("upstreams", []) and int(dp or 0) in u.get("ports", [])
+    if sa not in u.get("resolvers", []) or da not in u.get("upstreams", []):
+        return False
+    return proto in ("ICMP", "ICMP6") or int(dp or 0) in u.get("ports", [])
 
 def allow_match(src, dst, dport, proto, sport=None):
     """True when an allow-list entry (fw-edge rules) covers the flow. Ports 0/0 on TCP/UDP are the non-first fragments
@@ -584,7 +587,7 @@ def process_flows(exporter):
                               "dst_is_router": router, "src_role": proxy or "dmz host"},
                              dkey=f"dic|{sa}|{da}|{dp}|{pr}", ts=ts)
                 if init and ca == "dmz" and cb == "internet":
-                    if not resolver_upstream(sa, da, dp):
+                    if not resolver_upstream(sa, da, dp, pr):
                         bump("dmz_bytes_out", sa, ts, byt)
                     if dp not in (80, 443, 53, 853, 123):
                         first_seen("first_seen_outbound_port", sa, f"{dp}/{pr}", ts,
