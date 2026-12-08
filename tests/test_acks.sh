@@ -78,3 +78,17 @@ expect "story handled and quiet -> ack_quiet" "grep -q '\[\"s1\", \"handled\", t
 expect "story handled but newer events -> not quiet" "grep -q '\[\"s2\", \"handled\", false\]' '$T/st.out'"
 expect "story pending review -> quiet (never pages)" "grep -q '\[\"s3\", \"pending review\", true\]' '$T/st.out'"
 expect "story without ack untouched" "grep -q '\[\"s4\", null, null\]' '$T/st.out'"
+
+# an ack takes effect at once: the monitor goes up when every paged story is acked, and not before
+start_kuma
+echo "KUMA_PUSH_ATTACK_STORIES=$KUMA_URL" > "$AGENT_ENV"
+S="$AGENTS_DIR/attack-stories/last_status.json"
+echo '{"alert": true, "ids": ["p1"], "alert_ids": ["p1", "p2"]}' > "$S"
+"$A" set attack-stories p1 pending_review "looking" >/dev/null
+expect "one of two paged stories acked -> monitor left down" "! grep -q status=up '$T/kuma.log' 2>/dev/null"
+"$A" set attack-stories p2 active_review "still open" >/dev/null
+expect "all paged stories acked -> monitor pushed up" "grep -q 'status=up msg=acknowledged: p1,p2' '$T/kuma.log'"
+expect "last status no longer alerting" "grep -q '\"alert\": false' '$S'"
+rm -f "$S"
+expect "no last status (run in progress) -> ack still succeeds" "\"$A\" set attack-stories p3 handled x >/dev/null"
+

@@ -717,11 +717,13 @@ def main():
     save_state()
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
     # page only when a story the judgement flagged is itself high or critical and not acked as under review
-    alert = any(SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet") for st in flagged)
+    annotate_acks(flagged)   # judging takes minutes; honour acks made while it ran
+    alert_ids = [st["id"] for st in flagged if SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet")]
+    alert = bool(alert_ids)
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
-                   "ids": [s["id"] for s in (unacked or new)][:3],
+                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids,
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 

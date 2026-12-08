@@ -22,6 +22,8 @@ import datetime as _dt
 import json as _json
 import os as _os
 import re as _re
+import sys as _sys
+import subprocess as _subprocess
 import urllib.parse as _parse
 import urllib.request as _request
 
@@ -154,7 +156,22 @@ def ack_set(agent, alarm_id, status, note="", by="supervisor"):
         with open(tmp, "w") as f:
             _json.dump(data, f, indent=1, sort_keys=True)
         _os.replace(tmp, path)
+    if status != "clear":
+        _on_ack(agent)
     return rec
+
+
+def _on_ack(agent):
+    """Run the agent's agents.json "on_ack" script, so an ack takes effect now and not at its next run.
+    Best effort: the ack is already recorded, and a failing hook never undoes or hides it."""
+    root = _os.environ.get("AGENTS_DIR", AGENTS_DIR)
+    try:
+        hook = registry(_os.path.join(root, "agents.json")).get(agent, {}).get("on_ack")
+        if hook:
+            _subprocess.run([_sys.executable, _os.path.join(root, agent, hook)], timeout=20, check=False,
+                            stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL)
+    except Exception:
+        pass
 
 
 def _when(ts):
