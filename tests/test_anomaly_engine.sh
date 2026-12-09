@@ -10,6 +10,9 @@ r["frag_other_dst"] = E.allow_match("10.20.0.9", "192.168.99.12", 0, "UDP", 0)  
 r["port0_with_sport"] = E.allow_match("10.20.0.9", "192.168.99.11", 0, "UDP", 5000)   # not a fragment
 r["npm_hcms"] = E.allow_match("10.20.0.2", "192.168.99.12", 8741, "TCP", 43520)        # rule 1037
 r["npm_secnode"] = E.allow_match("10.20.0.2", "192.168.15.10", 9090, "TCP", 40000)     # no rule for NPM (caddy only)
+r["caddy_wazuh"] = E.allow_match("10.20.0.7", "192.168.5.12", 1514, "TCP", 50000)     # rule 1052
+r["caddy_enrol"] = E.allow_match("10.20.0.7", "192.168.5.12", 1515, "TCP", 50000)
+r["caddy_siem_web"] = E.allow_match("10.20.0.7", "192.168.5.12", 443, "TCP", 50000)
 syn = (1.0, "10.20.0.2", "192.168.15.10", 40000, 9090, "TCP", "......S.", 1, 60)
 est = (1.0, "10.20.0.2", "192.168.99.12", 43520, 8741, "TCP", "...AP.SF", 9, 900)
 back = (1.1, "192.168.99.12", "10.20.0.2", 8741, 43520, "TCP", "...AP.SF", 7, 700)
@@ -26,6 +29,9 @@ expect "fragments to a pair with no rule are not" "[ \"\$(j frag_other_dst)\" = 
 expect "port 0 with a source port is not a fragment" "[ \"\$(j port0_with_sport)\" = False ]"
 expect "NPM -> HCMS 8741 is allowed (fw-edge 1037)" "[ \"\$(j npm_hcms)\" = True ]"
 expect "NPM -> secnodetls 9090 is still outside the allow-list" "[ \"\$(j npm_secnode)\" = False ]"
+expect "caddy -> Wazuh manager 1514 is allowed (fw-edge 1052)" "[ \"\$(j caddy_wazuh)\" = True ]"
+expect "caddy -> Wazuh enrolment 1515 is allowed" "[ \"\$(j caddy_enrol)\" = True ]"
+expect "caddy -> SIEM on another port still alerts" "[ \"\$(j caddy_siem_web)\" = False ]"
 expect "a SYN with no flow back is an unanswered attempt" "[ \"\$(j syn_only_unanswered)\" = True ]"
 expect "an answered TCP flow is a connection" "[ \"\$(j answered)\" = False ]"
 expect "UDP is never treated as unanswered" "[ \"\$(j udp_never_unanswered)\" = False ]"
@@ -71,3 +77,12 @@ f = E.resolver_upstream
 print(json.dumps([f("10.20.0.13","9.9.9.9",0,"ICMP"), f(E.CFG["dns_upstream"]["resolvers"][4],"2620:fe::fe",0,"ICMP6"),
   f("10.20.0.13","203.0.113.53",0,"ICMP"), f("10.20.0.2","9.9.9.9",0,"ICMP"), f("10.20.0.13","9.9.9.9",443,"TCP")]))')
 expect "resolver ICMP to a pinned upstream is left out; nothing else is" "[ '$out' = '[true, true, false, false, false]' ]"
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+syn = (10.0, "192.168.5.9", "10.20.0.2", 48849, 22, "TCP", "......S.", 3, 156)
+rej = (10.0, "10.20.0.2", "192.168.5.9", 0, 0, "ICMP", "........", 3, 240)
+f = E.icmp_unreachable_reply
+other = rej[:2] + ("192.168.5.8",) + rej[3:]
+print(json.dumps([f(rej, [syn, rej]), f(rej, [rej]), f(other, [syn, other]), f(rej[:8] + (1200,), [syn]),
+  f(rej, [syn[:6] + ("...AP...",) + syn[7:]]), f((20.0,) + rej[1:], [syn])]))')
+expect "ICMP refusing an internal host'\''s own SYNs is not a connection; anything else is" "[ '$out' = '[true, false, false, false, false, false]' ]"

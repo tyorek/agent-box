@@ -494,7 +494,14 @@ def icmp_unreachable_reply(r, rows):
     exporter writes every ICMP type as 0.0, so match by size and time: one IPv4 ICMP packet carrying one UDP packet
     (+28 bytes, quoted up to 576) that an allow-listed port sent it at most 2 seconds earlier."""
     ts, sa, da, sp, dp, pr, flg, pkt, byt = r
-    if pr != "ICMP" or pkt != 1 or ":" in sa:
+    if pr != "ICMP" or ":" in sa:
+        return False
+    # anomaly-engine 0018: the same for TCP the internal host started, e.g. SSH to the proxy refused with ICMP: one
+    # rejection (+28 bytes) per bare SYN, whatever port, since only the internal side can have sent those SYNs.
+    if any(o[1] == da and o[2] == sa and o[5] == "TCP" and o[6].replace(".", "") == "S" and o[7] == pkt
+           and byt == o[8] + 28 * pkt and 0 <= ts - o[0] <= 2 for o in rows):
+        return True
+    if pkt != 1:
         return False
     return any(o[1] == da and o[2] == sa and o[5] == "UDP" and o[7] == 1 and o[3] > 0 and 0 <= ts - o[0] <= 2
                and byt == min(o[8] + 28, 576) and allow_match(sa, da, o[3], "UDP", o[4]) for o in rows)

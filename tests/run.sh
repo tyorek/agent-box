@@ -12,7 +12,7 @@ echo "== syntax"
 while IFS= read -r f; do
     if [[ "$f" == *.py ]] || head -1 "$f" | grep -q python; then check "py  ${f#$ROOT/}" python3 -m py_compile "$f"
     else check "sh  ${f#$ROOT/}" bash -n "$f"; fi
-done < <(find "$ROOT" -path "$ROOT/tests" -prune -o -path "$ROOT/.git" -prune -o -type f \
+done < <(find "$ROOT" -path "$ROOT/tests" -prune -o -path "$ROOT/.git" -prune -o -name __pycache__ -prune -o -type f \
           \( -name '*.sh' -o -name '*.py' -o -path '*/bin/*' \) -print | sort)
 find "$ROOT" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
 

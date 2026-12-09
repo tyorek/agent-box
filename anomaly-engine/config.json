@@ -60,7 +60,7 @@
     "192.168.99.1",
     "172.16.255.2"
   ],
-  "_allow_doc": "DMZ-initiated connections to internal hosts that fw-edge rules 1030-1055 permit (exported 2026-11-23; 1037 added 2026-12-07 from the live rule list).",
+  "_allow_doc": "DMZ-initiated connections to internal hosts that fw-edge rules 1030-1055 permit (exported 2026-11-23; 1037 added 2026-12-07 from the live rule list; 1052, caddy Wazuh agent, added 2026-12-08).",
   "dmz_internal_allow": [
     {
       "src": [
@@ -235,6 +235,20 @@
       ],
       "proto": "TCP",
       "rule": 1050
+    },
+    {
+      "src": [
+        "10.20.0.7"
+      ],
+      "dst": [
+        "192.168.5.12"
+      ],
+      "ports": [
+        1514,
+        1515
+      ],
+      "proto": "TCP",
+      "rule": 1052
     },
     {
       "src": [
