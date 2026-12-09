@@ -10,6 +10,7 @@ What lives here is what the agents used to copy into each file:
   env_value(key)        one setting, "" when unset
   logger(tag)           print-style logger: "<iso time>: [tag] message"
   kuma_push(var, ...)   push an Uptime Kuma monitor named by its agent.env variable
+  discord_post(var, text)  post to a Discord channel webhook named by its agent.env variable
   registry()            agents.json, the one list of agents (see bin/agents)
   load_prompt(path)     a CLAUDE.md with its `@path` import lines expanded (the local model's view of
                         what Claude Code expands itself)
@@ -71,6 +72,21 @@ def kuma_push(var, status="up", msg="ok", timeout=10):
     q = _parse.urlencode({"status": status, "msg": str(msg)[:400]})
     try:
         _request.urlopen(f"{url.split('?')[0]}?{q}", timeout=timeout).read()
+        return True
+    except Exception:
+        return False
+
+
+def discord_post(var, text, username="agent-box", timeout=10):
+    """Post `text` to the Discord channel webhook whose URL is agent.env's `var` (agent-box-platform 0018: alerts that are
+    not outages go here, not to Kuma). Returns False on any failure, never raises; mentions are switched off."""
+    url = env_value(var).strip()
+    if not url:
+        return False
+    body = _json.dumps({"content": str(text)[:1900], "username": username, "allowed_mentions": {"parse": []}}).encode()
+    req = _request.Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": "agent-box/1.0"})
+    try:
+        _request.urlopen(req, timeout=timeout).read()
         return True
     except Exception:
         return False

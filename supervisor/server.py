@@ -520,6 +520,8 @@ def decide_approval(aid, decision, who):
     threading.Thread(target=kuma_push, daemon=True).start()
     return {"ok": True, "status": rec["status"], "error": rec.get("error"), "backup": rec.get("backup")}
 
+ANNOUNCED = set()   # approval ids already posted to cs-governance-alerts (agent-box-platform 0018)
+
 def kuma_push():
     if not KUMA_PUSH:
         return
@@ -529,7 +531,14 @@ def kuma_push():
             items = "; ".join(f"{r['action']} {r['path']}" for r in pend[:3])
             # link first, so cutting the message to length never drops it
             msg = f"{len(pend)} approval(s) waiting, approve or deny at {PUBLIC_URL}#approvals -- {items}"
-            status = "down"
+            # 0018: a waiting approval is not an outage. Announce each new one on the governance channel and keep
+            # Kuma up; if the webhook is missing or the post fails, fall back to the old down.
+            new = [r for r in pend if r.get("id") not in ANNOUNCED]
+            if new and not agentlib.discord_post("DISCORD_WEBHOOK_CS_GOVERNANCE", msg, "supervisor"):
+                status = "down"
+            else:
+                status = "up"
+                ANNOUNCED.update(r.get("id") for r in pend)
         else:
             msg, status = "No approvals waiting", "up"
         if not agentlib.kuma_push("KUMA_PUSH_SUPERVISOR_APPROVALS", status, msg):
