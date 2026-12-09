@@ -737,13 +737,19 @@ def main():
     save_state()
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
     # page only when a story the judgement flagged is itself high or critical and not acked as under review
-    annotate_acks(flagged)   # judging takes minutes; honour acks made while it ran
+    annotate_acks(new)   # judging takes minutes; honour acks made while it ran (flagged stories are among new)
     alert_ids = [st["id"] for st in flagged if SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet")]
     alert = bool(alert_ids)
+    # agent-box-platform 0018: every new story of governance_notify_min severity or higher goes to cs-governance-alarms
+    # (never to Kuma), except stories acked as under review or handled
+    floor = SEV_RANK.get(CFG.get("governance_notify_min", "low"), 0)
+    notify = [{"id": st["id"], "severity": st["severity"], "span": st.get("new_span") or st["span"], "events": st["events"],
+               "tactics": st["tactics"][:3], "entities": st["entities"][:2]}
+              for st in new if SEV_RANK[st["severity"]] >= floor and not st.get("ack_quiet")]
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
-                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids,
+                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify,
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 

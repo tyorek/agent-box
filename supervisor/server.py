@@ -520,7 +520,7 @@ def decide_approval(aid, decision, who):
     threading.Thread(target=kuma_push, daemon=True).start()
     return {"ok": True, "status": rec["status"], "error": rec.get("error"), "backup": rec.get("backup")}
 
-ANNOUNCED = set()   # approval ids already posted to cs-governance-alerts (agent-box-platform 0018)
+ANNOUNCED = set()   # approval ids already posted to cs-governance-alarms (agent-box-platform 0018)
 
 def kuma_push():
     if not KUMA_PUSH:

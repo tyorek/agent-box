@@ -1,6 +1,8 @@
 {
   "_doc": "attack-stories (P11/P12). See README.md.",
   "window_hours": 24,
+  "_governance_doc": "Lowest story severity posted to cs-governance-alarms (low, medium, high, critical). Posting never touches Kuma; only a flagged high/critical story with a failed post marks the monitor down (agent-box-platform 0018).",
+  "governance_notify_min": "low",
   "min_level": 5,
   "min_events": 2,
   "single_event_level": 10,
