@@ -15,6 +15,8 @@ agent.env
 attack-stories/attack.json
 attack-stories/last_status.json
 attack-stories/stories.jsonl
+attack-stories/facts.json
+attack-stories/judged_at.json
 anomaly-engine/backup-*/
 build/
 state/

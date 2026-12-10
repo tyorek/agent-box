@@ -14,6 +14,10 @@ attack-stories/attack.json
 attack-stories/last_status.json
 attack-stories/stories.jsonl
 attack-stories/state.json
+attack-stories/facts.json
+attack-stories/facts.lock
+attack-stories/judged_at.json
+attack-stories/judge.lock
 anomaly-engine/findings.jsonl
 anomaly-engine/learn.jsonl
 anomaly-engine/state.db

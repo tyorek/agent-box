@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run by agentlib after an ack (agents.json on_ack): once every story behind the last page is acknowledged,
-in any state, push the Kuma monitor up instead of leaving it down until the next hourly run."""
+in any state, push the Kuma monitor up instead of leaving it down until the next run."""
 import json, os, sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))

@@ -2,7 +2,7 @@
 """attack-stories (P11/P12, 2026-11-24): bundle ATT&CK-tagged Wazuh alerts and anomaly-engine findings into
 per-entity attacker stories, have the local model explain them, and send high-severity stories to Claude.
 
-Flow (hourly, run.sh):
+Flow (every 5 minutes, run.sh; judging at most hourly, agent-box-platform 0019):
   1. Collect the last WINDOW_HOURS of
        - Wazuh alerts with an ATT&CK technique and level >= MIN_LEVEL (read-only indexer user), and
        - anomaly-engine findings (findings.jsonl; learn.jsonl too while the engine is in burn-in, marked as such).
@@ -733,23 +733,93 @@ def main():
         return
     worst = max(SEV_RANK[s["severity"]] for s in new)
     unacked = [s for s in new if not s.get("ack_quiet")]
+    # agent-box-platform 0019: the facts of every new story go out now, every 5 minutes, before and apart from judging
+    # (judging takes minutes and a stuck model must not hold an alarm back). facts.json remembers what was posted so
+    # a story that is only growing is not posted again; it is posted again when its severity rises.
+    floor = SEV_RANK.get(CFG.get("governance_notify_min", "low"), 0)
+    stale = CFG.get("governance_stale_minutes", 180)
+    facts_p = os.path.join(HERE, "facts.json")
+    import fcntl
+    fl = open(os.path.join(HERE, "facts.lock"), "w")
+    fcntl.flock(fl, fcntl.LOCK_EX)               # two overlapping runs never post the same facts twice
+    try:
+        facts = json.load(open(facts_p))
+    except (OSError, ValueError):
+        facts = {}
+    f_ev, f_sid = facts.setdefault("ev", {}), facts.setdefault("sid", {})
+    def newest_age(s):
+        fresh_ts = [parse_ts(ev["ts"]) for ev in groups[s["id"]] if ev["id"] not in seen] or [parse_ts(ev["ts"]) for ev in groups[s["id"]]]
+        fresh_ts = [t for t in fresh_ts if t]
+        return int((now - max(fresh_ts)).total_seconds() // 60) if fresh_ts else 0
+    notify, covered = [], []
+    for st in new:
+        if SEV_RANK[st["severity"]] < floor or st.get("ack_quiet"):
+            continue
+        if all(ev["id"] in f_ev for ev in groups[st["id"]]):
+            continue                                   # nothing in it that was not posted before
+        covered.append(st)
+        if st["id"] in f_sid and SEV_RANK[st["severity"]] <= f_sid[st["id"]]:
+            continue                                   # a known story that only grew: the judgement covers it
+        age = newest_age(st)
+        notify.append({"id": st["id"], "severity": st["severity"], "span": st.get("new_span") or st["span"], "events": st["events"],
+                       "tactics": st["tactics"][:3], "entities": st["entities"][:2], "age_min": age, "late": age > stale})
+    facts_posted = False
+    if notify:
+        try:
+            import notify as _notify
+            facts_posted = bool(_notify.post_facts(notify, now.strftime("%b %d %H:%M %Z")))
+        except Exception as ex:   # never let a post problem stop the report; notify.py retries with the story lines
+            print(f"facts post failed: {ex}", flush=True)
+    if facts_posted or (covered and not notify):
+        for st in covered:
+            f_sid[st["id"]] = max(f_sid.get(st["id"], -1), SEV_RANK[st["severity"]])
+            for ev in groups[st["id"]]:
+                f_ev[ev["id"]] = ev["ts"]
+        cut = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=CFG.get("seen_days", 8))
+        facts["ev"] = {k: v for k, v in f_ev.items() if (parse_ts(v) or cut) >= cut}
+        tmp = facts_p + ".tmp"
+        json.dump(facts, open(tmp, "w"), separators=(",", ":"))
+        os.replace(tmp, facts_p)
+    fl.close()
+    # Judging runs hourly (or at once for a new high/critical story), under its own lock, so a long judge never
+    # delays the 5-minute detection runs; the events stay unjudged until then.
+    judged_p = os.path.join(HERE, "judged_at.json")
+    try:
+        last_judged = dt.datetime.fromisoformat(json.load(open(judged_p))["at"])
+    except (OSError, ValueError, KeyError):
+        last_judged = None
+    interval = CFG.get("judge_interval_minutes", 60)
+    urgent = any(SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet") for st in new)
+    due = first_run or last_judged is None or urgent or (now - last_judged).total_seconds() >= interval * 60 - 120
+    jl = open(os.path.join(HERE, "judge.lock"), "w")
+    try:
+        fcntl.flock(jl, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        got_lock = True
+    except OSError:
+        got_lock = False
+    if not (due and got_lock):
+        print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} facts_posted={facts_posted} "
+              f"judging {'busy' if due else 'not due until ' + str((last_judged + dt.timedelta(minutes=interval)).strftime('%H:%M')) if last_judged else 'later'}",
+              flush=True)
+        return
+    try:
+        os.remove(os.path.join(HERE, "last_status.json"))
+    except OSError:
+        pass
     report, verdict, flagged = write_report(new, now, judge_blocked=a.judge_blocked or None)
     save_state()
+    json.dump({"at": dt.datetime.now(TZ).isoformat(timespec="seconds")}, open(judged_p, "w"))
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
     # page only when a story the judgement flagged is itself high or critical and not acked as under review
     annotate_acks(new)   # judging takes minutes; honour acks made while it ran (flagged stories are among new)
     alert_ids = [st["id"] for st in flagged if SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet")]
     alert = bool(alert_ids)
-    # agent-box-platform 0018: every new story of governance_notify_min severity or higher goes to cs-governance-alarms
-    # (never to Kuma), except stories acked as under review or handled
-    floor = SEV_RANK.get(CFG.get("governance_notify_min", "low"), 0)
-    notify = [{"id": st["id"], "severity": st["severity"], "span": st.get("new_span") or st["span"], "events": st["events"],
-               "tactics": st["tactics"][:3], "entities": st["entities"][:2]}
-              for st in new if SEV_RANK[st["severity"]] >= floor and not st.get("ack_quiet")]
+    # agent-box-platform 0018/0019: the notify list and facts_posted were fixed before judging (above)
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
-                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify,
+                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify, "facts_posted": facts_posted,
+                   "judged": [st["id"] for st in new if not st.get("ack_quiet")],
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 
