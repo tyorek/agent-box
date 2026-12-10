@@ -5,6 +5,8 @@
   "governance_notify_min": "low",
   "_stale_doc": "A story whose newest event is older than this many minutes is posted marked late (agent-box-platform 0019).",
   "governance_stale_minutes": 180,
+  "_judge_interval_doc": "Detection and facts posts run every 5 minutes; the model judges new stories at most this often, or at once for a new high or critical story (agent-box-platform 0019).",
+  "judge_interval_minutes": 60,
   "min_level": 5,
   "min_events": 2,
   "single_event_level": 10,

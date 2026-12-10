@@ -1,5 +1,5 @@
 #!/bin/bash
-# attack-stories/run.sh (P11-P13) -- hourly at :17 (agents.json). Builds attacker stories
+# attack-stories/run.sh (P11-P13) -- every 5 minutes (agents.json; judging at most hourly). Builds attacker stories
 # (stories.py), publishes the dashboard data, and reports to the Kuma monitor KUMA_PUSH_ATTACK_STORIES:
 # up when the run completed. A flagged high or critical story is posted to the cs-governance-alarms webhook
 # (notify.py, agent-box-platform 0018) and does not mark Kuma down; only if that post is impossible does it fall
@@ -7,8 +7,9 @@
 set -uo pipefail
 . "$(dirname "$(readlink -f "$0")")/../lib/agentlib.sh"
 agent_init
-agent_lock 0
-rm -f last_status.json
+# 0019: runs every 5 minutes and overlap on purpose: stories.py posts the facts at once (facts.lock) and judges at most
+# hourly under its own judge.lock, so a long judging run never delays a detection run. No run-wide lock here.
+touch "$RUN_TMP/start"
 /usr/bin/python3 stories.py
 rc=$?
 
@@ -18,7 +19,7 @@ rc=$?
 KUMA_MSG="ok"
 if [ "$rc" -ne 0 ]; then
     KUMA_MSG="stories.py exit $rc"
-elif [ -f last_status.json ]; then
+elif [ -f last_status.json ] && [ last_status.json -nt "$RUN_TMP/start" ]; then   # only a run that judged wrote it
     alert_msg=$(python3 - <<'PY'
 import json
 d = json.load(open("last_status.json"))

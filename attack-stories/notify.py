@@ -52,8 +52,8 @@ def message(d):
     items = [] if d.get("facts_posted") else sorted(d.get("notify") or [], key=lambda x: -RANK.get(x.get("severity"), 0))
     if items:
         lines += story_lines(items)
-    elif d.get("facts_posted") and not d.get("alert"):
-        lines.append(f"**attack-stories judged** {d.get('new', '?')} new stories: {d.get('verdict', '')}")
+    elif d.get("judged") and not d.get("alert"):
+        lines.append(f"**attack-stories judged** {len(d['judged'])} stories ({', '.join(d['judged'][:6])}): {d.get('verdict', '')}")
     lines.append('Acknowledge: bin/ack set attack-stories <id> handled "note", or in the supervisor chat.')
     return "\n".join(lines)
 
@@ -65,7 +65,7 @@ def main():
             d = json.load(f)
     except (OSError, ValueError):
         return 2
-    if not d.get("alert") and not d.get("notify"):
+    if not d.get("alert") and not d.get("notify") and not d.get("judged"):
         return 2
     if d.get("time") and d.get("notified") == d.get("time"):
         return 0

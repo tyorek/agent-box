@@ -4,7 +4,7 @@
 # the generic log-and-reports section.
 set -uo pipefail
 D="${AGENTS_DIR:-/home/agent/agents}/attack-stories"
-echo "### attack-stories (hourly at :17; writes a report only when a story is new or grew)"
+echo "### attack-stories (every 5 minutes, facts posted at once; judges and writes a report at most hourly, only when a story is new or grew)"
 echo "#### Run log (last 6 lines of logs/cron.log)"
 echo '```'
 tail -n 6 "$D/logs/cron.log" 2>&1

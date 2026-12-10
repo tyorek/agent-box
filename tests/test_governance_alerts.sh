@@ -46,14 +46,14 @@ expect "post_facts posts and returns True" "grep -q True '$T/facts.out'"
 expect "the facts post lists the stories, worst first, with the detection time" "grep -q 'detected Dec 10 06:17 CST.*new001.*high.*old002.*low' '$T/discord.log'"
 expect "a stale story is marked late with its age" "grep -q 'old002.*late, newest event 1200 min old' '$T/discord.log'"
 expect "the facts post says the model judgement follows" "grep -q 'judgement follows' '$T/discord.log'"
-FIX='{"time": "t3", "alert": false, "new": 2, "verdict": "both stories are expected maintenance", "facts_posted": true, "notify": [{"id": "new001", "severity": "high", "span": "Dec 09", "events": 4, "tactics": [], "entities": []}]}'
+FIX='{"time": "t3", "alert": false, "judged": ["new001", "old002"], "verdict": "both stories are expected maintenance", "facts_posted": true, "notify": [{"id": "new001", "severity": "high", "span": "Dec 09", "events": 4, "tactics": [], "entities": []}]}'
 : > "$T/discord.log"; run "$D/hook"; r_follow=$?
 expect "the follow-up is posted (exit 0)" "[ $r_follow = 0 ]"
-expect "the follow-up carries the judgement and does not repeat the story lines" "grep -q 'judged.*2 new stories.*expected maintenance' '$T/discord.log' && ! grep -q 'new001' '$T/discord.log'"
+expect "the follow-up carries the judgement and does not repeat the story lines" "grep -q 'judged.*2 stories.*expected maintenance' '$T/discord.log' && ! grep -q ' events,' '$T/discord.log'"
 FIX='{"time": "t4", "alert": false, "new": 1, "verdict": "v", "facts_posted": false, "notify": [{"id": "retry03", "severity": "medium", "span": "Dec 09", "events": 3, "tactics": [], "entities": []}]}'
 : > "$T/discord.log"; run "$D/hook"
 expect "a failed facts post is retried with the story lines in the follow-up" "grep -q 'retry03.*medium' '$T/discord.log'"
-FIX='{"time": "t5", "alert": false, "new": 1, "verdict": "v", "facts_posted": true, "notify": []}'; run "$D/hook"; r_none=$?
+FIX='{"time": "t5", "alert": false, "verdict": "v", "facts_posted": true, "notify": []}'; run "$D/hook"; r_none=$?
 expect "no stories and no alert: nothing posted" "[ $r_none = 2 ]"
 # run.sh: posted -> Kuma up; not posted -> Kuma down with the verdict
 cat > "$T/stubs/stories-run" <<'SH'

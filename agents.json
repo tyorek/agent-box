@@ -28,8 +28,8 @@
       "summary": "statistical anomaly detection over the syslog collector's feeds"
     },
     "attack-stories": {
-      "schedule": "17 * * * *",
-      "summary": "hourly ATT&CK stories from Wazuh alerts and engine findings",
+      "schedule": "2-57/5 * * * *",
+      "summary": "ATT&CK stories from Wazuh alerts and engine findings: facts every 5 minutes, model judgement hourly",
       "on_ack": "after_ack.py",
       "supervisor": {"runnable": true, "match": "attack|stor(y|ies)|mitre|att&?ck|chain"},
       "digest": {"collector": "collect-attack-stories.sh"}
