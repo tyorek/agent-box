@@ -733,6 +733,27 @@ def main():
         return
     worst = max(SEV_RANK[s["severity"]] for s in new)
     unacked = [s for s in new if not s.get("ack_quiet")]
+    # agent-box-platform 0019: post the facts of every new story now, before the model judges anything (judging takes
+    # minutes and a stuck model must not hold an alarm back); notify.py posts the judgement afterwards.
+    floor = SEV_RANK.get(CFG.get("governance_notify_min", "low"), 0)
+    stale = CFG.get("governance_stale_minutes", 180)
+    def newest_age(s):
+        fresh_ts = [parse_ts(ev["ts"]) for ev in groups[s["id"]] if ev["id"] not in seen] or [parse_ts(ev["ts"]) for ev in groups[s["id"]]]
+        fresh_ts = [t for t in fresh_ts if t]
+        return int((now - max(fresh_ts)).total_seconds() // 60) if fresh_ts else 0
+    notify = []
+    for st in new:
+        if SEV_RANK[st["severity"]] >= floor and not st.get("ack_quiet"):
+            age = newest_age(st)
+            notify.append({"id": st["id"], "severity": st["severity"], "span": st.get("new_span") or st["span"], "events": st["events"],
+                           "tactics": st["tactics"][:3], "entities": st["entities"][:2], "age_min": age, "late": age > stale})
+    facts_posted = False
+    if notify:
+        try:
+            import notify as _notify
+            facts_posted = bool(_notify.post_facts(notify, now.strftime("%b %d %H:%M %Z")))
+        except Exception as ex:   # never let a post problem stop the report; notify.py retries with the story lines
+            print(f"facts post failed: {ex}", flush=True)
     report, verdict, flagged = write_report(new, now, judge_blocked=a.judge_blocked or None)
     save_state()
     # P12: high/critical + flagged -> Discord through the Kuma push monitor (run.sh reads this file)
@@ -740,16 +761,11 @@ def main():
     annotate_acks(new)   # judging takes minutes; honour acks made while it ran (flagged stories are among new)
     alert_ids = [st["id"] for st in flagged if SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet")]
     alert = bool(alert_ids)
-    # agent-box-platform 0018: every new story of governance_notify_min severity or higher goes to cs-governance-alarms
-    # (never to Kuma), except stories acked as under review or handled
-    floor = SEV_RANK.get(CFG.get("governance_notify_min", "low"), 0)
-    notify = [{"id": st["id"], "severity": st["severity"], "span": st.get("new_span") or st["span"], "events": st["events"],
-               "tactics": st["tactics"][:3], "entities": st["entities"][:2]}
-              for st in new if SEV_RANK[st["severity"]] >= floor and not st.get("ack_quiet")]
+    # agent-box-platform 0018/0019: the notify list and facts_posted were fixed before judging (above)
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
         json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
-                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify,
+                   "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify, "facts_posted": facts_posted,
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 
