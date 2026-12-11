@@ -30,10 +30,10 @@ expect "mentions are switched off in the post" "grep -q 'allowed_mentions' '$T/d
 expect "no webhook set: exit 1 so run.sh falls back to the Kuma down" "[ $r_unset = 1 ]"
 expect "a failed post: exit 1 so run.sh falls back" "[ $r_fail = 1 ]"
 expect "nothing flagged and nothing new: nothing posted (exit 2)" "[ $r_noalert = 2 ]"
-# 0018: low and medium stories are posted too, labelled by severity, and a status is posted once
+# notify.py posts whatever stories.py listed (the severity floor is applied there, 0020), and a status once
 FIX='{"time": "t2", "alert": false, "notify": [{"id": "low001", "severity": "low", "span": "Dec 09 01:00", "events": 3, "tactics": ["Discovery"], "entities": ["10.0.0.5"]}, {"id": "med002", "severity": "medium", "span": "Dec 09 02:00", "events": 5, "tactics": [], "entities": ["host1"]}]}'
 : > "$T/discord.log"; run "$D/hook"; r_low=$?; (cd "$S" && DISCORD_WEBHOOK_CS_GOVERNANCE="$D/hook" python3 notify.py); r_again=$?
-expect "low and medium stories are posted (exit 0)" "[ $r_low = 0 ]"
+expect "listed stories are posted (exit 0)" "[ $r_low = 0 ]"
 expect "the post lists both ids with their severity" "grep -q 'med002.*medium.*low001.*low\|low001.*low.*med002.*medium' '$T/discord.log'"
 expect "the same status is not posted twice" "[ $r_again = 0 ] && [ \$(grep -c . '$T/discord.log') = 1 ]"
 # 0019: facts first. post_facts posts the story lines before judging; the follow-up then carries only the judgement.

@@ -54,18 +54,25 @@ expect "first run: last_status lists what was judged for the follow-up" "grep -q
 go
 expect "second run, nothing new: nothing posted, nothing judged" "[ \$(posts) = 1 ] && [ \$(grep -c . '$STUBLOG') = 1 ]"
 add 198.51.100.7 low 20; go
-expect "a new low story is posted at once" "[ \$(posts) = 2 ] && grep -q '198.51.100.7' '$T/discord.log'"
+expect "a new low story is not posted (floor is high)" "[ \$(posts) = 1 ] && ! grep -q '198.51.100.7' '$T/discord.log'"
 expect "a new low story is not judged until the hourly judge is due" "[ \$(grep -c . '$STUBLOG') = 1 ] && grep -q 'not due' '$T/out.log'"
 go
-expect "the next 5-minute run does not post it again" "[ \$(posts) = 2 ]"
+expect "the next 5-minute run still does not post it" "[ \$(posts) = 1 ]"
 python3 -c "
 import json, datetime as dt
 p='$AGENTS_DIR/attack-stories/judged_at.json'; json.dump({'at': (dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))) - dt.timedelta(minutes=90)).isoformat()}, open(p,'w'))"
 go
 expect "an hour later the pending story is judged" "[ \$(grep -c . '$STUBLOG') = 2 ]"
-expect "judging does not repeat the facts post" "[ \$(posts) = 2 ]"
+expect "judging a low story posts nothing and leaves nothing for the follow-up" "[ \$(posts) = 1 ] && grep -q '\"judged\": \[\]' '$AGENTS_DIR/attack-stories/last_status.json'"
 add 192.0.2.99 high 5; go
-expect "a new high story is posted and judged at once" "[ \$(posts) = 3 ] && [ \$(grep -c . '$STUBLOG') = 3 ]"
+expect "a new high story is posted and judged at once" "[ \$(posts) = 2 ] && [ \$(grep -c . '$STUBLOG') = 3 ]"
+python3 - "$AGENTS_DIR" > "$T/verdict.out" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1] + "/attack-stories")
+from stories import verdict_for
+line = "Needs attention: aaaaaaaaaa (Dec 11): scan; then login; bbbbbbbbbb (Dec 11): noisy low"
+print(verdict_for(line, {"aaaaaaaaaa"})); print(verdict_for(line, set()))
+PY
+expect "the follow-up verdict drops stories under the floor" "[ \"\$(head -1 '$T/verdict.out')\" = 'Needs attention: aaaaaaaaaa (Dec 11): scan; then login' ] && [ \"\$(tail -1 '$T/verdict.out')\" = 'Nothing actionable' ]"
 # the files this adds are runtime data: the installer must neither list them as unexpected nor prune them
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"; . "$ROOT_DIR/deploy/lib.sh"
 mkdir -p "$T/stage/deploy" "$T/stage/attack-stories" "$T/live/attack-stories"; cp "$ROOT_DIR/deploy/runtime-paths" "$T/stage/deploy/"

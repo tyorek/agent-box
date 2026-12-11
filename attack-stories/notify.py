@@ -18,7 +18,7 @@ RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
 
 
 def story_lines(items):
-    lines = [f"**attack-stories: {len(items)} new** (low to critical)"]
+    lines = [f"**attack-stories: {len(items)} new**"]
     for x in items[:12]:
         late = f" **late, newest event {x['age_min']} min old**" if x.get("late") else ""
         lines.append(f"`{x['id']}` **{x['severity']}** {x.get('span', '')}: {' -> '.join(x.get('tactics') or []) or 'no tactic'}"

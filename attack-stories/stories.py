@@ -604,6 +604,15 @@ def prune_parts(parts_dir, days=8):
                 os.remove(p)
 
 
+def verdict_for(line, ids):
+    """The verdict line cut down to the stories in ids ("Needs attention: <id> (<span>): <reason>; ...")."""
+    head = "Needs attention: "
+    if not line.startswith(head):
+        return line
+    kept = [p for p in re.split(r"; (?=[0-9a-f]{6,} \()", line[len(head):]) if p.split(" ", 1)[0] in ids]
+    return head + "; ".join(kept) if kept else "Nothing actionable"
+
+
 def write_report(new, now, judge_blocked=None):
     """Judge each new or grown story on its own, within the per-run cap and time budget, and write the report.
     Stories where every attempt was blocked are only listed, never judged or flagged, unless judge_blocked."""
@@ -815,11 +824,13 @@ def main():
     alert_ids = [st["id"] for st in flagged if SEV_RANK[st["severity"]] >= SEV_RANK["high"] and not st.get("ack_quiet")]
     alert = bool(alert_ids)
     # agent-box-platform 0018/0019: the notify list and facts_posted were fixed before judging (above)
+    # agent-box-platform 0020: the follow-up names only stories at or above the floor (the report keeps all of them)
+    posted = {st["id"] for st in new if SEV_RANK[st["severity"]] >= floor and not st.get("ack_quiet")}
     with open(os.path.join(HERE, "last_status.json"), "w") as f:
-        json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict[:300], "report": report,
+        json.dump({"time": now.isoformat(timespec="seconds"), "alert": alert, "verdict": verdict_for(verdict, posted)[:300], "report": report,
                    "worst": [k for k, v in SEV_RANK.items() if v == worst][0], "new": len(new), "stories": len(stories),
                    "ids": [s["id"] for s in (unacked or new)][:3], "alert_ids": alert_ids, "notify": notify, "facts_posted": facts_posted,
-                   "judged": [st["id"] for st in new if not st.get("ack_quiet")],
+                   "judged": [st["id"] for st in new if st["id"] in posted],
                    "events_span": new_span}, f)
     print(f"{now.isoformat(timespec='seconds')} events={len(events)} stories={len(stories)} new={len(new)} worst={[k for k, v in SEV_RANK.items() if v == worst][0]} alert={alert} report={report}", flush=True)
 
