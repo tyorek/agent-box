@@ -507,6 +507,24 @@ def icmp_unreachable_reply(r, rows):
                and byt == min(o[8] + 28, 576) and allow_match(sa, da, o[3], "UDP", o[4]) for o in rows)
 
 
+def reply_to_internal_probe(r, rows):
+    """anomaly-engine 0020: fw-edge exports every ICMP flow as if its sender started it. Two more IPv4 replies are not
+    connections: an echo reply (same packets and bytes as an ICMP flow the internal host sent 0-2 s earlier), and
+    "port unreachable" for DNS queries the internal host kept sending while the DMZ host's DNS was down (one
+    query + 28 bytes per rejection, at least as many queries as rejections within 60 s)."""
+    ts, sa, da, sp, dp, pr, flg, pkt, byt = r
+    if pr != "ICMP" or ":" in sa or pkt < 1:
+        return False
+    back = [o for o in rows if o[1] == da and o[2] == sa]
+    if any(o[5] == "ICMP" and o[7] == pkt and o[8] == byt and 0 <= ts - o[0] <= 2 for o in back):
+        return True
+    if byt % pkt:
+        return False
+    queries = sum(o[7] for o in back if o[5] == "UDP" and o[4] == 53 and o[8] == (byt // pkt - 28) * o[7]
+                  and -2 <= o[0] - ts <= 60)
+    return queries >= pkt
+
+
 def unanswered(r, first):
     """A TCP flow with no flow back in the same file never got a SYN-ACK: fw-edge dropped it (filterlog reports that
     as dmz_firewall_block) or nothing listened. It is an attempt, not a connection (anomaly-engine 0013)."""
@@ -585,7 +603,8 @@ def process_flows(exporter):
             if exporter == "fw-edge":
                 if init and ca == "dmz" and cb == "internal":
                     fan.setdefault(sa, set()).add(da)
-                    if not allow_match(sa, da, dp, pr, sp) and not unanswered(r, first) and not icmp_unreachable_reply(r, rows):
+                    if not allow_match(sa, da, dp, pr, sp) and not unanswered(r, first) and not icmp_unreachable_reply(r, rows) \
+                            and not reply_to_internal_probe(r, rows):
                         proxy = CFG["dmz_proxies"].get(sa)
                         router = da in CFG["router_addresses"]
                         det = "dmz_proxy_internal_connection" if (proxy or router) else "dmz_internal_connection"

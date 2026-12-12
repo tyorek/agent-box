@@ -86,3 +86,18 @@ other = rej[:2] + ("192.168.5.8",) + rej[3:]
 print(json.dumps([f(rej, [syn, rej]), f(rej, [rej]), f(other, [syn, other]), f(rej[:8] + (1200,), [syn]),
   f(rej, [syn[:6] + ("...AP...",) + syn[7:]]), f((20.0,) + rej[1:], [syn])]))')
 expect "ICMP refusing an internal host'\''s own SYNs is not a connection; anything else is" "[ '$out' = '[true, false, false, false, false, false]' ]"
+
+# anomaly-engine 0020 (2026-12-12): echo replies and refused DNS probes are not connections.
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+B, P, R = "10.20.0.9", "192.168.5.9", "172.16.255.2"
+ping = (10.0, P, B, 0, 0, "ICMP", "", 1, 84)
+pong = (10.0, B, P, 0, 0, "ICMP", "", 1, 84)
+qs = [(10.0 + 2 * i, R, B, 40000 + i, 53, "UDP", "", 1, 57) for i in range(16)]
+no = (10.0, B, R, 0, 0, "ICMP", "", 16, 1360)
+f = E.reply_to_internal_probe
+print(json.dumps([f(pong, [ping, pong]), f(pong, [pong]), f(pong, [(13.0,) + ping[1:]]), f(pong[:8] + (1084,), [ping]),
+  f(pong, [(10.0, "192.168.5.8") + ping[2:]]), f(no, qs), f(no, qs[:15]), f(no[:8] + (1600,), qs),
+  f(no, [q[:4] + (4444,) + q[5:] for q in qs])]))')
+expect "only echo replies and refused DNS probes from the internal side are skipped" \
+  "[ '$out' = '[true, false, false, false, false, true, false, false, false]' ]"
