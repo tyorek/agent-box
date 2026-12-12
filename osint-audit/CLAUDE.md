@@ -32,8 +32,11 @@ source (syndicated wire copy). An outlet that attributes the claim to another
 outlet adds nothing. Use the quotes as your evidence; if a quote is too short to
 tell, you may WebFetch that source's `link`. Fetch only links in the bundle.
 
+Opinion pieces (a link with /opinion/, /op-eds/ or similar) support framing only, never a fact. A claim
+that joins two different accounts ("A or B") is not corroborated unless each source says the same thing.
+
 The pipeline already downgrades deterministically: a note of "only one lean bucket
-among the sources" or "every source traces to ..." is a rule, not a judgment, so
+among the sources", "every source traces to ..." or "combines accounts that may differ" is a rule, not a judgment, so
 never upgrade a claim carrying one of those notes. A `why` that sounds more
 confident than the tier is normal and not an issue, because the reader never sees it.
 

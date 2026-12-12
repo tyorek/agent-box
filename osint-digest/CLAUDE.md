@@ -18,12 +18,19 @@ Tiers:
   'rammed through'", and cite both sides. A single outlet's adjective, or a fact that isn't disputed, is not
   framing. If the wording doesn't really differ, leave framing out.
 
-Write each claim as a short neutral sentence. Never add your own view of who is right. For every claim
-list the article ids that support it and one short supporting quote per id (under 20 words, copied
-from the article text given).
+One claim states one thing. When sources give different accounts (one says "commanders", another "a top
+general"; one says "fell ill", another "lost his appetite"), never join them with "or" or "and": write a
+separate claim for each with only the sources that say it, or mark it contested if they conflict.
+
+Articles marked OPINION count only toward framing. Never cite them for corroborated, contested or
+unverified claims.
+
+Write each claim as a short neutral sentence. Never add your own view of who is right. For every claim,
+cite each supporting article with the sentence from its text that says it, copied word for word. If you
+cannot copy a sentence from an article that states the claim, that article does not support it: leave it out.
 
 Keep your reasoning short and focused: identify each distinct factual claim, check which articles
 support it and whether that support is independent, then answer. Do not re-check the same claim twice.
 
 Reply with JSON only:
-{"headline":"neutral headline, max 12 words","claims":[{"claim":"...","tier":"corroborated|contested|unverified|framing","sources":["A1"],"quotes":["..."],"why":"one sentence"}]}
+{"headline":"neutral headline, max 12 words","claims":[{"claim":"...","tier":"corroborated|contested|unverified|framing","cites":[{"id":"A1","sentence":"..."}],"why":"one sentence"}]}

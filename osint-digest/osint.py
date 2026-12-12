@@ -225,13 +225,52 @@ def shingles(text, n=8):
     return {" ".join(w[k:k + n]) for k in range(max(0, len(w) - n + 1))}
 
 
+# Opinion pieces show how an outlet frames a story; they never support a fact (osint-digest 0011).
+OPINION_URL = re.compile(r"/(?:op-?eds?|opinions?|commentisfree|editorials?)/", re.I)
+
+
+def is_opinion(link):
+    return bool(OPINION_URL.search(urllib.parse.urlsplit(link or "").path))
+
+
+# Story section by subject, not only by which feed carried it (osint-digest 0011).
+US_SUBJECT = re.compile(
+    r"\b(?:Senate|Senators?|House (?:Republicans|Democrats|GOP|Speaker|passes|votes)|Congress(?:ional)?|Capitol Hill|"
+    r"White House|Supreme Court|federal (?:judge|court|agency|workers)|appeals court|Justice Department|Homeland Security|"
+    r"Pentagon|FBI|IRS|Federal Reserve|government shutdown|stopgap|Medicaid|Medicare|GOP|governor|midterms?)\b")
+FOREIGN_SUBJECT = re.compile(
+    r"\b(?:Ukrain\w*|Russia\w*|Kyiv|Kremlin|China|Chinese|Beijing|Taiwan\w*|Iran\w*|Tehran|Hormuz|Israel\w*|Gaza\w*|"
+    r"Palestin\w*|Lebanon|Lebanese|Syria\w*|Yemen\w*|Houthi\w*|Saudi|Iraq\w*|Afghan\w*|Pakistan\w*|India|Indian|Japan\w*|"
+    r"Korea\w*|Europe\w*|EU|NATO|Britain|British|UK|France|French|German\w*|Italy|Italian|Spain|Spanish|Poland|Polish|"
+    r"Hungar\w*|Turkey|Turkish|Sudan\w*|Congo\w*|Nigeria\w*|Ethiopia\w*|Somali\w*|Kenya\w*|South Africa\w*|Egypt\w*|"
+    r"Mexic\w*|Canad\w*|Brazil\w*|Argentin\w*|Venezuela\w*|Colombia\w*|Cuba\w*|Haiti\w*|Australia\w*|"
+    r"Philippines|Myanmar|Thailand|Vietnam\w*|Indonesia\w*)\b")
+
+
+def is_world(members, watched):
+    """The feed majority decides, unless the text says otherwise: no member names a foreign subject and
+    at least half are about US institutions (US), or most headlines are foreign and no member mentions
+    a US institution (world)."""
+    n = len(members)
+    texts = [f"{m['title']}. {m.get('summary', '')}" for m in members]
+    domestic = sum(1 for t in texts if US_SUBJECT.search(t))
+    nworld = sum(1 for m in members if m["section"] == "world")
+    if not any(FOREIGN_SUBJECT.search(m["title"]) for m in members) and domestic * 2 >= n:
+        return False
+    if not domestic and sum(1 for m in members if FOREIGN_SUBJECT.search(m["title"])) * 2 > n:
+        return True
+    return nworld > n / 2 or (watched and nworld > 0)
+
+
 def judge(articles, think):
     ids, lines = {}, []
     for k, a in enumerate(articles, 1):
         aid = f"A{k}"
         ids[aid] = a
         hint = (" [hints: " + "; ".join(a["hints"]) + "]") if a["hints"] else ""
-        lines.append(f"[{aid}] ({a['bucket']}) {a['outlet']}: {a['title']}. {a['summary'][: S.get('judge_chars', 450)]}{hint}")
+        a["text"] = f"{a['title']}. {a['summary'][: S.get('judge_chars', 450)]}"  # what cited sentences are checked against
+        kind = ", OPINION" if is_opinion(a.get("link")) else ""
+        lines.append(f"[{aid}] ({a['bucket']}{kind}) {a['outlet']}: {a['text']}{hint}")
     system = LLM.agentlib.load_prompt(os.path.join(HERE, "CLAUDE.md"))
     text, _usage = LLM.call_local(CFG, system, "Articles:\n" + "\n\n".join(lines), think)
     return json.loads(text[text.find("{"): text.rfind("}") + 1]), ids
@@ -249,13 +288,66 @@ def overlap(a, b):
     return len(wa & wb) / (len(wa | wb) or 1)
 
 
-def merge(primary, check, ids):
+def norm(s):
+    return " ".join(re.findall(r"[a-z0-9]+", str(s).lower().replace("\u2019", "").replace("'", "")))
+
+
+def stems(s):
+    return {w[:5] for w in norm(s).split() if w not in STOP and len(w) > 2}
+
+
+def cited(sentence, article, claim, framing):
+    """True when the sentence is really in the article the model saw and, for a fact, is about the claim."""
+    parts = [norm(p) for p in re.split(r"\.\.\.|\u2026", str(sentence or ""))]
+    parts = [p for p in parts if p]
+    hay = f" {norm(article.get('text', ''))} "
+    if not parts or sum(len(p.split()) for p in parts) < 4 or any(f" {p} " not in hay for p in parts):
+        return False
+    if framing:
+        return True
+    want = stems(claim)
+    return len(want & stems(sentence)) >= min(2, len(want))
+
+
+def check_citations(claim, ids, stats):
+    """Turn the model's cites (or legacy sources + quotes) into aligned sources/quotes, dropping every
+    source whose sentence does not hold up (the audit's most common error was misattribution)."""
+    cites = claim.pop("cites", None)
+    if isinstance(cites, list):
+        pairs = [(c.get("id"), c.get("sentence")) for c in cites if isinstance(c, dict)]
+    else:
+        src, q = claim.get("sources") or [], claim.get("quotes") or []
+        pairs = [(s, q[k] if k < len(q) else "") for k, s in enumerate(src)]
+    keep = {}
+    for sid, sentence in pairs:
+        if sid in ids and sid not in keep:
+            if cited(sentence, ids[sid], claim.get("claim", ""), claim.get("tier") == "framing"):
+                keep[sid] = sentence
+            else:
+                stats["rejected"] = stats.get("rejected", 0) + 1
+    claim["sources"], claim["quotes"] = list(keep), list(keep.values())
+
+
+# "A or B" in one claim usually means two sources said two different things.
+EITHER_OR = re.compile(r"\bor\b", re.I)
+IDIOM_OR = re.compile(r"\b(?:more or less|or more|or less|or so|whether or not|for or against|one or more)\b", re.I)
+
+
+def merge(primary, check, ids, stats=None):
+    stats = {} if stats is None else stats
     claims = (primary or check).get("claims", [])
     checked = check.get("claims", []) if (primary and check) else []
+    out = []
     for c in claims:
         c["tier"] = str(c.get("tier", "")).lower()
-        src = [s for s in c.get("sources", []) if s in ids]
-        c["sources"] = src
+        check_citations(c, ids, stats)
+        if c["tier"] != "framing":
+            facts = [(s, q) for s, q in zip(c["sources"], c["quotes"]) if not is_opinion(ids[s].get("link"))]
+            c["sources"], c["quotes"] = [s for s, _ in facts], [q for _, q in facts]
+        src = c["sources"]
+        if not src:
+            stats["dropped"] = stats.get("dropped", 0) + 1  # nothing left that supports it
+            continue
         if c["tier"] == "corroborated":
             buckets = {ids[s]["bucket"] for s in src} - {"primary"}
             hint_sets = [{h for h in ids[s]["hints"] if h.startswith(("statement", "according", "wire", "via"))} for s in src]
@@ -264,11 +356,59 @@ def merge(primary, check, ids):
                 c["tier"], c["note"] = "unverified", "only one lean bucket among the sources"
             elif common:
                 c["tier"], c["note"] = "unverified", "every source traces to " + sorted(common)[0]
+            elif EITHER_OR.search(IDIOM_OR.sub("", str(c.get("claim", "")))):
+                c["tier"], c["note"] = "unverified", "combines accounts that may differ"
         if c["tier"] == "corroborated" and checked:
             best = max(checked, key=lambda x: overlap(c.get("claim", ""), x.get("claim", "")))
             if overlap(c.get("claim", ""), best.get("claim", "")) >= 0.35 and str(best.get("tier", "")).lower() != "corroborated":
                 c["tier"], c["note"] = "unverified", "reasoning and quick passes disagreed"
-    return claims
+        out.append(c)
+    return out
+
+
+# Words too common in politics and government text to tie a story to a document.
+GENERIC = set("""a about act action after against agency all also america american amid an and are as at be been bill
+but by can congress could court day department director executive federal first for from government had has have he
+her his house how in into is it its judge last law may more national new no not notice of office official officials
+on or order other out over plan policy president presidential program public report resolution rule said say says
+secretary security senate service she state states than that the their them they this to trump under united up us
+use vote was washington we were what when which who will with would year years white court's administration
+republican republicans democrat democrats democratic support relating providing provide certain purposes amend""".split())
+
+
+def terms(s):
+    """Distinctive words of a text: no generic government vocabulary, simple plurals folded."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", str(s).lower().replace("\u2019s", "").replace("'s", "")):
+        if len(w) < 3 or w in GENERIC or w.isdigit():
+            continue
+        if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w not in GENERIC:
+            out.add(w)
+    return out
+
+
+def related_docs(st, docs, dvec):
+    """Primary documents for a story: close in embedding space AND sharing at least primary_min_terms
+    distinctive words with the story (its headlines, or words two or more of its articles use).
+    Nothing qualifying means no section (osint-digest 0011)."""
+    seen = {}
+    for m in st["members"]:
+        for w in terms(f"{m['title']}. {m.get('summary', '')}"):
+            seen[w] = seen.get(w, 0) + 1
+    want = {w for w, n in seen.items() if n >= 2}
+    for m in st["members"]:
+        want |= terms(m["title"])
+    need = S.get("primary_min_terms", 2)
+    hits = []
+    for d, v in zip(docs, dvec):
+        sim = dot(v, st["centroid"])
+        shared = want & terms(f"{d['title']}. {d.get('text', '')}")
+        if sim >= S["primary_link_threshold"] and len(shared) >= need:
+            hits.append((len(shared), sim, d))
+    hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
+    return [h[2] for h in hits[:3]]
 
 
 def primary_docs():
@@ -329,9 +469,8 @@ def main():
         mem = [news[k] for k in g["members"]]
         outlets = {m["outlet"] for m in mem}
         buckets = {m["bucket"] for m in mem}
-        nworld = sum(1 for m in mem if m["section"] == "world")
         watched = bool(watch and any(watch.search(m["title"] + " " + m["summary"]) for m in mem))
-        world = nworld > len(mem) / 2 or (watched and nworld > 0)
+        world = is_world(mem, watched)
         need = S["world_min_outlets"] if world else S["us_min_outlets"]
         if (len(outlets) >= need and len(buckets) >= S["min_buckets"]) or (world and watched and len(outlets) >= 2):
             stories.append({"world": world, "watched": watched, "members": mem, "centroid": g["centroid"],
@@ -346,12 +485,13 @@ def main():
     docs += [{"src": i["outlet"], "title": i["title"], "url": i["link"], "text": i["summary"][:300], "kind": "release"} for i in prim_feed]
     dvec = embed(["clustering: " + d["title"] + ". " + d["text"] for d in docs]) if docs else []
 
-    stats = {"reasoned": 0, "quick_only": 0, "failed": 0}
+    stats = {"reasoned": 0, "quick_only": 0, "failed": 0, "rejected": 0, "dropped": 0}
     for st in us + wd:
         gpu_check("before judging a story")
         by_outlet = {}
-        for m in sorted(st["members"], key=lambda m: m["date"] or NOW, reverse=True):
-            by_outlet.setdefault(m["outlet"], m)  # newest article per outlet: one outlet never counts twice
+        newest = sorted(st["members"], key=lambda m: m["date"] or NOW, reverse=True)
+        for m in sorted(newest, key=lambda m: is_opinion(m["link"])):  # news before opinion, newest first
+            by_outlet.setdefault(m["outlet"], m)  # one article per outlet: one outlet never counts twice
         # balanced, compact input: up to N newest outlets per lean bucket (one article each)
         per_bucket = {}
         for a in by_outlet.values():
@@ -376,12 +516,12 @@ def main():
             ids = ids or ids2
         except Exception as e:  # noqa: BLE001
             log(f"quick pass failed ({str(e)[:70]})")
-        st["related"] = [d for d, v in zip(docs, dvec) if dot(v, st["centroid"]) >= S["primary_link_threshold"]][:3]
+        st["related"] = related_docs(st, docs, dvec)
         if prim is None and chk is None:
             st["claims"], st["headline"], st["mode"] = [], arts[0]["title"], "not judged"
             stats["failed"] += 1
             continue
-        st["claims"] = merge(prim, chk or {}, ids)
+        st["claims"] = merge(prim, chk or {}, ids, stats)
         st["ids"] = {k: {"outlet": v["outlet"], "bucket": v["bucket"], "link": v["link"]} for k, v in ids.items()}
         st["headline"] = (prim or chk).get("headline") or arts[0]["title"]
         st["mode"] = "reasoned + cross-checked" if (prim and chk) else ("reasoned" if prim else "quick pass only")
@@ -405,7 +545,7 @@ def fmt_story(st):
     def srcs(c):
         return ", ".join(f"[{ids[s]['outlet']}]({ids[s]['link']})" for s in c.get("sources", []) if s in ids)
     for key, label in [("corroborated", "Corroborated across outlets"), ("contested", "Contested"),
-                       ("unverified", "Single-source / unverified"), ("framing", "Framing (how each side describes it)")]:
+                       ("unverified", "Unverified"), ("framing", "Framing (how each side describes it)")]:
         rows = [c for c in st.get("claims", []) if c.get("tier") == key]
         if rows:
             out.append(f"**{label}**")
@@ -413,7 +553,8 @@ def fmt_story(st):
                 note = f" _({c['note']})_" if c.get("note") else ""
                 out.append(f"- {str(c.get('claim', '')).strip()} — {srcs(c)}{note}")
     if not st.get("claims"):
-        out.append("_Not judged. Headlines:_ " + "; ".join(f"[{a['outlet']}]({a['link']})" for a in arts))
+        why = "Not judged" if st.get("mode") == "not judged" else "No claim had a sentence that supports it"
+        out.append(f"_{why}. Headlines:_ " + "; ".join(f"[{a['outlet']}]({a['link']})" for a in arts))
     if st.get("related"):
         out.append("*Related primary documents:* " + "; ".join(f"[{d['src']}: {d['title'][:90]}]({d['url']})" for d in st["related"]))
     return "\n".join(out)
@@ -435,7 +576,8 @@ def write_report(us, wd, docs, health, stats, nitems):
     lines += ["## Feed health", ""] + [f"- {n}: {s}" for n, s in health]
     secs = time.monotonic() - T0
     lines += ["", "---", f"Written by {CFG['LOCAL_LLM_MODEL']} (local) from {nitems} items in {secs / 60:.0f} min; "
-              f"stories reasoned+checked {stats['reasoned']}, quick only {stats['quick_only']}, not judged {stats['failed']}."]
+              f"stories reasoned+checked {stats['reasoned']}, quick only {stats['quick_only']}, not judged {stats['failed']}; "
+              f"citations rejected {stats['rejected']}, claims dropped for lack of support {stats['dropped']}."]
     os.makedirs(os.path.join(HERE, "reports", ".raw"), exist_ok=True)
     path = os.path.join(HERE, "reports", f"{TODAY.isoformat()}.md")
     with open(path, "w") as f:

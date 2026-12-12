@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))  # holds the auditor's CLAUDE.
 LOG = os.path.join(HERE, "audit-log.jsonl")
 TIERS = ("corroborated", "contested", "unverified", "framing")  # osint.py render order
 LABELS = {"corroborated": "Corroborated across outlets", "contested": "Contested",
-          "unverified": "Single-source / unverified",
+          "unverified": "Unverified",
           "framing": "Framing (how each side describes it)"}
 TYPES = {"label_conflict", "overclaimed", "underclaimed", "misattributed",
          "phantom_source", "uncited"}
