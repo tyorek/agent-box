@@ -54,6 +54,8 @@
     "upstreams": ["9.9.9.9", "149.112.112.112", "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "208.67.222.222", "208.67.220.220", "2620:fe::fe", "2620:fe::9", "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8888", "2001:4860:4860::8844", "2620:119:35::35", "2620:119:53::53"],
     "ports": [53, 853]
   },
+  "_backup_upload_doc": "anomaly-engine 0021: pibox's OneDrive upload (pve-guest-backups 0013), capped at 10 Mbit/s = 4.5 GB an hour (0015). Above the ceiling it still alerts.",
+  "backup_upload": {"src": ["10.20.0.2"], "dst": ["13.107.136.0/22"], "ports": [443], "max_bytes_per_hour": 5500000000},
   "_router_doc": "RB5009 addresses a DMZ host should never reach except caddy -> 192.168.5.1:80. Confirmed ones only; add the other bridge gateways.",
   "router_addresses": [
     "192.168.5.1",

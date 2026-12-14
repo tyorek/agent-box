@@ -101,3 +101,21 @@ print(json.dumps([f(pong, [ping, pong]), f(pong, [pong]), f(pong, [(13.0,) + pin
   f(no, [q[:4] + (4444,) + q[5:] for q in qs])]))')
 expect "only echo replies and refused DNS probes from the internal side are skipped" \
   "[ '$out' = '[true, false, false, false, false, true, false, false, false]' ]"
+
+# anomaly-engine 0021/0022 (2026-12-14): the OneDrive upload is counted apart; several late DNS answers rejected at once.
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+f = E.backup_upload
+print(json.dumps([f("10.20.0.2","13.107.137.11",443,"TCP"), f("10.20.0.2","13.107.140.11",443,"TCP"),
+  f("10.20.0.7","13.107.137.11",443,"TCP"), f("10.20.0.2","13.107.137.11",80,"TCP")]))')
+expect "only the OneDrive upload from pibox is counted apart" "[ '$out' = '[true, false, false, false]' ]"
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+R, D = "10.20.0.9", "192.168.20.6"
+ans = [(10.0, D, R, 53, 40000 + i, "UDP", "", 1, n) for i, n in enumerate((135, 95, 135, 96, 164))]
+rej = (10.0, R, D, 0, 0, "ICMP", "", 2, 247)
+f = E.icmp_unreachable_reply
+print(json.dumps([f(rej, ans), f(rej, []), f(rej[:8] + (2000,), ans), f(rej[:7] + (6, 741), ans),
+  f((13.0,) + rej[1:], ans), f(rej[:2] + ("192.168.20.9",) + rej[3:], ans)]))')
+expect "rejecting several late answers from the DC is not a connection; anything else is" \
+  "[ '$out' = '[true, false, false, false, false, false]' ]"

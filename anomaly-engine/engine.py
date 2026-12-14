@@ -478,6 +478,15 @@ def resolver_upstream(sa, da, dp, proto=None):
         return False
     return proto in ("ICMP", "ICMP6") or int(dp or 0) in u.get("ports", [])
 
+def backup_upload(sa, da, dp, proto):
+    """anomaly-engine 0021: pibox's OneDrive upload leaves from its DMZ address. It is counted apart from
+    dmz_bytes_out and only reported above its own hourly ceiling."""
+    u = CFG.get("backup_upload", {})
+    if proto != "TCP" or sa not in u.get("src", []) or dp not in u.get("ports", []):
+        return False
+    a = ipaddress.ip_address(da)
+    return any(a in ipaddress.ip_network(n) for n in u.get("dst", []))
+
 def allow_match(src, dst, dport, proto, sport=None):
     """True when an allow-list entry (fw-edge rules) covers the flow. Ports 0/0 on TCP/UDP are the non-first fragments
     of a larger datagram (NetFlow has no port for them, e.g. buauth's long syslog lines): they match on addresses and
@@ -501,6 +510,12 @@ def icmp_unreachable_reply(r, rows):
     if any(o[1] == da and o[2] == sa and o[5] == "TCP" and o[6].replace(".", "") == "S" and o[7] == pkt
            and byt == o[8] + 28 * pkt and 0 <= ts - o[0] <= 2 for o in rows):
         return True
+    if pkt > 1:
+        # anomaly-engine 0022: several late DNS answers rejected in one flow. The bytes must fit that many of the
+        # answers an allow-listed resolver sent from port 53 in the last 2 seconds.
+        got = sorted(min(o[8] + 28, 576) for o in rows if o[1] == da and o[2] == sa and o[5] == "UDP" and o[7] == 1
+                     and o[3] == 53 and 0 <= ts - o[0] <= 2 and allow_match(sa, da, 53, "UDP"))
+        return pkt <= len(got) and sum(got[:pkt]) <= byt <= sum(got[-pkt:])
     if pkt != 1:
         return False
     return any(o[1] == da and o[2] == sa and o[5] == "UDP" and o[7] == 1 and o[3] > 0 and 0 <= ts - o[0] <= 2
@@ -614,7 +629,7 @@ def process_flows(exporter):
                              dkey=f"dic|{sa}|{da}|{dp}|{pr}", ts=ts)
                 if init and ca == "dmz" and cb == "internet":
                     if not resolver_upstream(sa, da, dp, pr):
-                        bump("dmz_bytes_out", sa, ts, byt)
+                        bump("backup_upload" if backup_upload(sa, da, dp, pr) else "dmz_bytes_out", sa, ts, byt)
                     if dp not in (80, 443, 53, 853, 123):
                         first_seen("first_seen_outbound_port", sa, f"{dp}/{pr}", ts,
                                    f"{sa} connected out on a port never seen from it before: {da}:{dp}/{pr}",
@@ -669,6 +684,13 @@ def roll_hours():
     rows = DB.execute("SELECT metric, entity, hour, count FROM hourly WHERE hour < ?", (cur,)).fetchall()
     for metric, entity, hour, count in rows:
         hod = dt.datetime.fromtimestamp(hour * 3600, TZ).hour
+        if metric == "backup_upload":     # fixed ceiling, never baselined (0021)
+            cap = CFG["backup_upload"]["max_bytes_per_hour"]
+            if ACTIVE and count > cap:
+                emit("dmz_bytes_out_spike", entity, f"backup upload from {entity} was {count:.0f} bytes in the {hod:02d}:00 hour; ceiling {cap}",
+                     {"metric": metric, "entity": entity, "count": count, "ceiling": cap}, dkey=f"vol|{metric}|{entity}|{hour}", ts=hour * 3600)
+            DB.execute("DELETE FROM hourly WHERE metric=? AND entity=? AND hour=?", (metric, entity, hour))
+            continue
         s = DB.execute("SELECT n, mean, m2 FROM stats WHERE metric=? AND entity=? AND hod=?", (metric, entity, hod)).fetchone()
         n, mean, m2 = s if s else (0, 0.0, 0.0)
         if ACTIVE and n >= TH["zscore_min_samples"] and count >= TH["volume_min_count"]:
