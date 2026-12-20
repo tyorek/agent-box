@@ -1,6 +1,6 @@
 # Agent box (CT 107) -- source of truth
 
-> The refactored source of truth for the home-lab agent box: one shared library (`lib/agentlib.*`), one agent registry (`agents.json`), a test suite, and a build/install path that refuses dirty trees and dry-runs by default. It supersedes the per-agent scripts in [lab-agents](https://github.com/tyorek/lab-agents), [daily-digest](https://github.com/tyorek/daily-digest), [osint-digest](https://github.com/tyorek/osint-digest), [anomaly-engine](https://github.com/tyorek/anomaly-engine) and [attack-stories](https://github.com/tyorek/attack-stories), which stay up as the earlier versions.
+> The refactored source of truth for the home-lab agent box: one shared library (`lib/agentlib.*`), one agent registry (`agents.json`), a test suite, and a build/install path that refuses dirty trees and dry-runs by default. It supersedes the per-agent scripts that were published earlier as lab-agents, daily-digest, osint-digest, anomaly-engine and attack-stories; those earlier versions were retired on 2026-12-20.
 
 This folder is `/home/agent/agents` on CT 107 (`agents`, 192.168.99.3), under git. What runs on the
 box is a build of a commit here, recorded in `/home/agent/agents/DEPLOYED`.
