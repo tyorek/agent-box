@@ -53,3 +53,23 @@ expect "non-FIM rule still alerts" "[ \"\$(j other_rule)\" = False ]"
 expect "dry-run upgrade gives no window" "[ \"\$(j dry_run_host)\" = False ]"
 expect "HCMS down: no windows" "[ \"\$(j hcms_down)\" = '{}' ]"
 expect "no HCMS env: no windows" "[ \"\$(j no_env)\" = '{}' ]"
+out2=$(cd "$AGENTS_DIR/attack-stories" && python3 - <<'PY'
+import json, sys, types
+import stories as S
+jobs = [{"kind": "upgrade_apply", "dry_run": False, "status": "succeeded", "started_at": "2026-12-06T21:05:00Z",
+         "finished_at": "2026-12-06T21:10:00Z", "payload": {"device_ids": ["d9"]}}]
+class Fake:
+    def __init__(self, url): pass
+    def login(self, u, p): pass
+    def call(self, m, path):
+        return [{"id": "d9", "name": "agents"}] if path == "/api/devices" else jobs
+sys.modules["hcms_client"] = types.SimpleNamespace(Hcms=Fake)
+w = S.hcms_upgrade_windows({"HCMS_URL": "http://x", "HCMS_USER": "u", "HCMS_PASSWORD": "p"})
+def ev(agent):
+    return S.upgrade_quiet({"agent": {"name": agent}, "syscheck": {"path": "/usr/bin/ls"}, "@timestamp": "2026-12-06T21:41:00Z"}, {"id": "550"}, w)
+print(json.dumps({"hosts": sorted(w), "new": ev("agent-box")}))
+PY
+)
+j2() { python3 -c "import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])" "$out2" "$1"; }
+expect "agent box upgrade window maps agents to Wazuh agent-box" "[ \"\$(j2 hosts)\" = \"['agent-box']\" ]"
+expect "Wazuh agent-box is quiet inside the window" "[ \"\$(j2 new)\" = True ]"

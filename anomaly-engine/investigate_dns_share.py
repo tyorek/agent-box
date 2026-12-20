@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """investigate_dns_share -- automatic triage when the DNS round-robin split skews (launched by engine.py).
 
-Collects evidence for one flagged window, then has llm-report (local model, Claude on escalation) write the triage:
+Collects evidence for one flagged window, then has llm-report (local model, Grok on escalation) write the triage:
   - per-server counts, rcodes, average RTT, top clients and names from both Technitium query logs
   - clients that only reached one server (suggests a path that bypasses the RB5009 split)
   - RB5009 state over the agent's read-only SSH login: DNS NAT rule counters and disabled flags, dns-* schedulers
@@ -172,7 +172,7 @@ def main():
     verdict = "?"
     try:
         r = subprocess.run([os.path.join(HERE, "..", "bin", "llm-report"), "--input", tmp, "--report", report,
-                            "--task", "Triage this DNS round-robin skew per CLAUDE.md.",
+                            "--task", "Triage this DNS round-robin skew per AGENTS.md.",
                             "--ok-verdict", "Nothing actionable"], cwd=inv_dir, capture_output=True, text=True, timeout=900)
         print(r.stdout[-2000:], r.stderr[-1000:], flush=True)
     except Exception as e:  # noqa: BLE001

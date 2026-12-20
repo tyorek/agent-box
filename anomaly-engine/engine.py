@@ -479,13 +479,19 @@ def resolver_upstream(sa, da, dp, proto=None):
     return proto in ("ICMP", "ICMP6") or int(dp or 0) in u.get("ports", [])
 
 def backup_upload(sa, da, dp, proto):
-    """anomaly-engine 0021: pibox's OneDrive upload leaves from its DMZ address. It is counted apart from
+    """anomaly-engine 0021: pibox's OneDrive upload leaves from its VLAN 5 address (192.168.5.5, pibox-network 0010; counted from the rb5009 flows), earlier from its DMZ address. It is counted apart from
     dmz_bytes_out and only reported above its own hourly ceiling."""
     u = CFG.get("backup_upload", {})
     if proto != "TCP" or sa not in u.get("src", []) or dp not in u.get("ports", []):
         return False
     a = ipaddress.ip_address(da)
     return any(a in ipaddress.ip_network(n) for n in u.get("dst", []))
+
+def apt_upstream(sa, da, dp, proto):
+    """anomaly-engine 0023: the apt cache's own package downloads leave its DMZ leg to the repositories over
+    http/https. They are counted apart from dmz_bytes_out and only reported above a fixed hourly ceiling."""
+    u = CFG.get("apt_upstream", {})
+    return proto == "TCP" and sa in u.get("src", []) and dp in u.get("ports", [])
 
 def allow_match(src, dst, dport, proto, sport=None):
     """True when an allow-list entry (fw-edge rules) covers the flow. Ports 0/0 on TCP/UDP are the non-first fragments
@@ -629,7 +635,8 @@ def process_flows(exporter):
                              dkey=f"dic|{sa}|{da}|{dp}|{pr}", ts=ts)
                 if init and ca == "dmz" and cb == "internet":
                     if not resolver_upstream(sa, da, dp, pr):
-                        bump("backup_upload" if backup_upload(sa, da, dp, pr) else "dmz_bytes_out", sa, ts, byt)
+                        bump("backup_upload" if backup_upload(sa, da, dp, pr)
+                             else "apt_upstream" if apt_upstream(sa, da, dp, pr) else "dmz_bytes_out", sa, ts, byt)
                     if dp not in (80, 443, 53, 853, 123):
                         first_seen("first_seen_outbound_port", sa, f"{dp}/{pr}", ts,
                                    f"{sa} connected out on a port never seen from it before: {da}:{dp}/{pr}",
@@ -639,6 +646,8 @@ def process_flows(exporter):
                                f"{da} answered an inbound connection on a port never seen answering before: {dp}/{pr} (from {sa})",
                                {"dst": da, "dport": dp, "proto": pr, "src": sa})
             else:  # rb5009: internal VLANs
+                if init and cb == "internet" and backup_upload(sa, da, dp, pr):
+                    bump("backup_upload", sa, ts, byt)   # pibox uploads from VLAN 5 since pibox-network 0010
                 if init and is_iot(sa) and cb == "internet" and dp not in (80, 443, 53, 853, 123):
                     first_seen("first_seen_outbound_port", sa, f"{dp}/{pr}", ts,
                                f"IoT host {sa} connected out on a port never seen from it before: {da}:{dp}/{pr}",
@@ -678,16 +687,18 @@ def beacon_track(key, ts, sport, byt):
 
 # ---------------------------------------------------------------- hourly baselines
 
+FIXED_CEILING = {"backup_upload": "backup upload", "apt_upstream": "apt cache download"}
+
 def roll_hours():
     """Fold closed hours into per-hour-of-day running stats; after the burn-in, flag z-score spikes."""
     cur = int(NOW // 3600)
     rows = DB.execute("SELECT metric, entity, hour, count FROM hourly WHERE hour < ?", (cur,)).fetchall()
     for metric, entity, hour, count in rows:
         hod = dt.datetime.fromtimestamp(hour * 3600, TZ).hour
-        if metric == "backup_upload":     # fixed ceiling, never baselined (0021)
-            cap = CFG["backup_upload"]["max_bytes_per_hour"]
+        if metric in FIXED_CEILING:     # fixed ceiling, never baselined (0021, 0023)
+            cap = CFG[metric]["max_bytes_per_hour"]
             if ACTIVE and count > cap:
-                emit("dmz_bytes_out_spike", entity, f"backup upload from {entity} was {count:.0f} bytes in the {hod:02d}:00 hour; ceiling {cap}",
+                emit("dmz_bytes_out_spike", entity, f"{FIXED_CEILING[metric]} from {entity} was {count:.0f} bytes in the {hod:02d}:00 hour; ceiling {cap}",
                      {"metric": metric, "entity": entity, "count": count, "ceiling": cap}, dkey=f"vol|{metric}|{entity}|{hour}", ts=hour * 3600)
             DB.execute("DELETE FROM hourly WHERE metric=? AND entity=? AND hour=?", (metric, entity, hour))
             continue

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""llm-report: write an agent report with the local model, escalating to Claude.
+"""llm-report: write an agent report with the local model, escalating to Grok.
 The code is lib/llmreport.py (shared with osint-digest); see its docstring for usage."""
 import os
 import sys

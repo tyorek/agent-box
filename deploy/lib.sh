@@ -8,7 +8,7 @@ unexpected_files() {
 
 # supervisor_code DIR: hash of everything the long-running supervisor loads, so a change restarts it.
 supervisor_code() {
-    cat "$1/supervisor/server.py" "$1"/lib/*.py "$1/agents.json" 2>/dev/null | sha256sum | cut -c1-64
+    cat "$1"/supervisor/*.py "$1"/lib/*.py "$1/agents.json" 2>/dev/null | sha256sum | cut -c1-64
 }
 
 # prune_backups DIR KEEP: keep the newest KEEP install backups (agents-before-*.tgz and their .crontab).

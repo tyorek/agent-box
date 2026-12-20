@@ -1,7 +1,7 @@
 #!/bin/bash
 # osint-digest -- nightly cross-outlet US policy digest + trending world stories, written by the
-# local model (see CLAUDE.md and osint.py). Schedule in agents.json (04:30, retries 10:30 and 16:30).
-# Each run: 1) re-audit held reports of the last 3 days (a Claude usage limit or login problem clears
+# local model (see AGENTS.md and osint.py). Schedule in agents.json (04:30, retries 10:30 and 16:30).
+# Each run: 1) re-audit held reports of the last 3 days (a Grok usage limit or login problem clears
 # on its own); 2) write today's digest only if there is none yet, published or held; 3) publish the
 # newest audited report. The supervisor chat can start it too (agents.json supervisor.runnable).
 set -uo pipefail
@@ -33,7 +33,7 @@ else
         rc=$r
         [ "$r" -eq 3 ] && KUMA_MSG="local model not on the GPU (CPU fallback); stopped early, retried on the next run"
     elif [ -s "$REPORT" ]; then
-        # Claude audit gate: nothing the local model wrote is published until Claude has checked it.
+        # Grok audit gate: nothing the local model wrote is published until Grok has checked it.
         if python3 "$AUDIT" "$REPORT" "reports/.raw/$TODAY.json"; then changed=1; else r=$?; rc=$r; fi
     fi
 fi

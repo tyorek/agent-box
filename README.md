@@ -11,10 +11,10 @@ box is a build of a commit here, recorded in `/home/agent/agents/DEPLOYED`.
 |---|---|
 | `agents.json` | The one list of agents: schedule, what the supervisor may start, what the daily digest rolls up |
 | `bin/agents` | Reads `agents.json`: `list`, `runnable`, `match`, `digest`, `crontab`, `check` |
-| `bin/llm-report` | Report writer used by every agent (local model, Claude escalation); code in `lib/llmreport.py` |
+| `bin/llm-report` | Report writer used by every agent (local model, Grok escalation); code in `lib/llmreport.py` |
 | `lib/agentlib.sh` | Shell plumbing for every `run.sh`: init, env, private temp dir, Kuma heartbeat, lock, SSH, publish, log trim |
 | `lib/agentlib.py` | Python plumbing: `load_env`, `env_value`, `logger`, `kuma_push`, `registry`, `load_prompt`, alarm acks |
-| `lib/prompts/common.md` | Rules every agent prompt shares, pulled in by an `@../lib/prompts/common.md` line in each `CLAUDE.md` (Claude Code expands it; `load_prompt` does the same for the local model) |
+| `lib/prompts/common.md` | Rules every agent prompt shares, pulled in by an `@../lib/prompts/common.md` line in each `AGENTS.md` (`load_prompt` expands it for every model) |
 | `bin/ack` | Alarm acknowledgments in `state/acks.json` (pending review, active review, handled): the supervisor writes them, wazuh-triage, attack-stories and the digest read them |
 | `supervisor/static/mermaid.min.js` | Vendored Mermaid for the chat's diagrams (version in `supervisor/static/README.md`) |
 | `<agent>/run.sh` | One per agent; holds only that agent's own logic |
@@ -22,7 +22,8 @@ box is a build of a commit here, recorded in `/home/agent/agents/DEPLOYED`.
 | `deploy/build.sh`, `deploy/install.sh` | Package a tested commit; install it on CT 107 (dry run first); `deploy/runtime-paths` lists the runtime data never installed over |
 
 Agents: wazuh-triage, mikrotik-audit, daily-digest, osint-digest (with osint-audit), anomaly-engine,
-attack-stories, and the supervisor chat (`supervisor/server.py`, a systemd service, not cron).
+attack-stories, hcms-dc-audit, hcms-dns-audit, hcms-linux-audit (learn-only, shared `lib/configaudit.py`), grok-approver (the one agent that approves),
+and the supervisor chat (`supervisor/server.py`, a systemd service, not cron).
 
 ## Changing something
 
@@ -39,7 +40,7 @@ snapshot first (as done on 2026-11-29: `Archive/deployed-snapshots/`), commit it
 
 ## Adding an agent
 
-A folder with `run.sh` (start it with the two `agentlib.sh` lines), its `CLAUDE.md` if it uses
+A folder with `run.sh` (start it with the two `agentlib.sh` lines), its `AGENTS.md` if it uses
 `llm-report` (starting with the `@../lib/prompts/common.md` line, then only that agent's job and format), one entry in `agents.json`, and `KUMA_PUSH_<NAME>` in `agent.env` if it has a Kuma
 monitor. `bin/agents check` tells you what's missing.
 

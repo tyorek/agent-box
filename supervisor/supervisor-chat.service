@@ -2,7 +2,7 @@
 # Written from the live unit on 2026-11-29. deploy/install.sh installs it only when the box has no
 # such unit yet (a rebuild); it never replaces an existing one.
 [Unit]
-Description=Lab supervisor chat (HTTPS front end for claude -p and the local model)
+Description=Lab supervisor chat (HTTPS front end for the local model and the Grok fallback)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/home/agent/.config/supervisor-auth

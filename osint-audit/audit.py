@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""osint-audit: Claude audit gate between the local model's OSINT digest and publication.
+"""osint-audit: Grok audit gate between the local model's OSINT digest and publication.
 
 Usage: audit.py <reports/DATE.md> <reports/.raw/DATE.json>
 
 Exit 0: publishable (audit passed, or corrections were applied in place).
 Exit 2: held. The report is moved to reports/.held/ so nothing (Homepage publish,
         daily-digest roll-up) can pick up an unaudited digest.
-Fails closed: if Claude can't be reached or its verdict can't be trusted, the digest is held.
+Fails closed: if Grok can't be reached or its verdict can't be trusted, the digest is held.
 Originals of corrected digests are kept in reports/.gemma/.
 """
 import datetime as dt
@@ -14,10 +14,15 @@ import json
 import os
 import re
 import shutil
+import signal
+import tempfile
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))  # holds the auditor's CLAUDE.md
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import agentlib  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))  # holds the auditor's AGENTS.md
 LOG = os.path.join(HERE, "audit-log.jsonl")
 TIERS = ("corroborated", "contested", "unverified", "framing")  # osint.py render order
 LABELS = {"corroborated": "Corroborated across outlets", "contested": "Contested",
@@ -50,47 +55,75 @@ def hold(reason, kind="content"):
     sys.exit(2)
 
 
-def ask_claude(bundle):
-    prompt = ("Audit today's OSINT digest per CLAUDE.md. Return only the JSON verdict.\n\n"
+def grok_bin():
+    return shutil.which("grok") or os.path.expanduser("~/.local/bin/grok")
+
+
+def ask_grok(bundle):
+    """Grok Build CLI on the subscription sign-in, run in this folder so it reads the auditor's AGENTS.md.
+
+    Web access for source checks: web search and fetch stay enabled (no --disable-web-search), and
+    --permission-mode dontAsk allows only what is explicitly allowed, so WebFetch and WebSearch are
+    allowed and every other tool (Bash, Read, Edit, Write, Grep, MCPTool) is denied. The verdict comes
+    back on stdout and audit.py applies it, as with the previous auditor."""
+    prompt = ("Audit today's OSINT digest per AGENTS.md. Return only the JSON verdict.\n\n"
               "<stories>\n" + json.dumps(bundle, ensure_ascii=False, indent=1) + "\n</stories>\n")
+    exe = grok_bin()
+    try:   # AGENTS.md with its @imports expanded, as load_prompt gives every other model
+        rules = agentlib.load_prompt(os.path.join(HERE, "AGENTS.md"))
+    except OSError as e:
+        hold(f"cannot read AGENTS.md ({e})", "setup")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+        f.write(prompt)
+        f.flush()
+        cmd = [exe, "--prompt-file", f.name, "--max-turns", "15", "--permission-mode", "dontAsk",
+               "--allow", "WebFetch", "--allow", "WebSearch", "--rules", rules,
+               "--no-subagents", "--no-memory", "--no-plan"]
+        for tool in ("Bash", "Read", "Edit", "Write", "Grep", "MCPTool"):
+            cmd += ["--deny", tool]
+        # Output goes to files, not pipes: a helper Grok leaves behind would hold a pipe open past the timeout.
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                     cwd=HERE, start_new_session=True)
+            except OSError:
+                hold("grok CLI not found", "setup")
+            try:
+                rc = p.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                rc = None
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            out.seek(0); err.seek(0)
+            stdout, stderr = out.read(), err.read()
+    if rc is None:
+        hold("Grok audit timed out", "timeout")
+    if rc != 0 or not stdout.strip():
+        hold(*grok_error(rc, stdout, stderr))
     try:
-        p = subprocess.run(
-            ["claude", "-p", "--output-format", "json", "--max-turns", "15",
-             "--allowedTools", "WebFetch"],
-            input=prompt, capture_output=True, text=True, cwd=HERE, timeout=900)
-    except FileNotFoundError:
-        hold("claude CLI not found", "setup")
-    except subprocess.TimeoutExpired:
-        hold("Claude audit timed out", "timeout")
-    if p.returncode != 0:
-        hold(*claude_error(p))
-    try:
-        text = json.loads(p.stdout).get("result", "")
-        return json.loads(text[text.find("{"): text.rfind("}") + 1])
+        return json.loads(stdout[stdout.find("{"): stdout.rfind("}") + 1])
     except Exception as e:
         with open(os.path.join(HERE, "last-raw.txt"), "w") as f:
-            f.write(p.stdout)
+            f.write(stdout)
         hold(f"malformed verdict ({e}); raw reply in last-raw.txt")
 
 
-def claude_error(p):
-    """Reason and kind for a failed claude call. The JSON envelope's 'result' holds the real message
-    (e.g. a 5-hour usage limit); the whole output goes to last-error.txt."""
-    out = (p.stdout or "").strip()
+def grok_error(rc, stdout, stderr):
+    """Reason and kind for a failed grok call; the whole output goes to last-error.txt."""
+    out = (stdout or "").strip()
     with open(os.path.join(HERE, "last-error.txt"), "w") as f:
-        f.write(f"exit {p.returncode}\n--- stdout\n{out}\n--- stderr\n{p.stderr or ''}")
-    try:
-        msg = str(json.loads(out).get("result") or "")
-    except Exception:
-        msg = ""
-    msg = (msg or p.stderr or out).strip()
-    if re.search(r"usage limit|limit reached|rate.?limit|resets? (at|in)|\b429\b|overloaded", msg, re.I):
+        f.write(f"exit {rc}\n--- stdout\n{out}\n--- stderr\n{stderr or ''}")
+    msg = ((stderr or "").strip() or out)
+    if re.search(r"usage limit|limit reached|rate.?limit|resets? (at|in)|\b429\b|overloaded|quota", msg, re.I):
         kind = "usage-limit"
-    elif re.search(r"authenticat|\b401\b|log ?in|invalid (bearer|api|token)|expired", msg, re.I):
+    elif re.search(r"authenticat|\b401\b|log ?in|invalid (bearer|api|token)|expired|not signed in", msg, re.I):
         kind = "auth"
     else:
-        kind = "claude-error"
-    return f"claude exited {p.returncode}: {msg[:400]}", kind
+        kind = "grok-error"
+    return f"grok exited {rc}: {msg[:400]}", kind
 
 
 def validate(v, raw):
@@ -213,14 +246,14 @@ def main():
         return 0
 
     say(f"auditing {sum(len(b['claims']) for b in bundle)} claims in {len(bundle)} stories")
-    v = ask_claude(bundle)
+    v = ask_grok(bundle)
     corr = validate(v, raw)
     if v["verdict"] == "hold":
         hold(v.get("hold_reason") or "auditor judged the digest unsalvageable")
 
     if not corr:
         with open(MD_PATH, "a") as f:
-            f.write("\n_Audited by Claude: no corrections._\n")
+            f.write("\n_Audited by Grok: no corrections._\n")
         record({"verdict": "pass", "corrections": 0})
         say("passed with no corrections")
         return 0
@@ -233,7 +266,7 @@ def main():
 
     touched = apply(raw, corr)
     md = rewrite_md(md, raw, touched)
-    notes = ["", "## Audit (Claude)", "",
+    notes = ["", "## Audit (Grok)", "",
              f"{len(corr)} correction(s) to the local model's labels:"]
     for c in corr:
         old = c["_old"]

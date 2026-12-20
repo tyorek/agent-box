@@ -1,0 +1,217 @@
+{
+  "_doc": "Config for isaac.py (lab-automation-plan 0005, 0007, 0034). Local nets come from anomaly-engine/config.json. hosts maps the host names used in change-window.tsv to addresses; maintenance lists local flows that are routine by design (ref = the ADR that declares them); known_good lists addresses the admin confirmed are his own (an explained pair is Ours, never auto-acknowledged). Addresses come from the workspace ADRs and runbooks: add a host here before relying on change-window matches for it. hcms_ssh: CT 120 address, user and key for isaac backup. rule_test: where the Suricata and Wazuh rule proposals are tested and auto-deployed (alert-only); a target with an empty host is not configured, so that rule is only structure-checked and never deployed.",
+  "agent_box": [
+    "192.168.99.3"
+  ],
+  "agent_window_min": 30,
+  "npm_ssh": {
+    "host": "192.168.5.5",
+    "user": "npmread",
+    "key": "/home/agent/.ssh/id_npm_exposure",
+    "known_hosts": "/home/agent/.ssh/known_hosts_npm"
+  },
+  "hosts": {
+    "pibox": {
+      "ips": [
+        "192.168.5.5",
+        "10.20.0.2"
+      ],
+      "aliases": [
+        "npm",
+        "omv"
+      ]
+    },
+    "pve": {
+      "ips": [
+        "192.168.5.13",
+        "192.168.99.2"
+      ],
+      "aliases": [
+        "proxmox"
+      ]
+    },
+    "caddy": {
+      "ips": [
+        "10.20.0.7"
+      ],
+      "aliases": []
+    },
+    "agents": {
+      "ips": [
+        "192.168.99.3"
+      ],
+      "aliases": [
+        "ct 107",
+        "agent box"
+      ]
+    },
+    "syslog": {
+      "ips": [
+        "192.168.99.11"
+      ],
+      "aliases": [
+        "ct 112",
+        "collector"
+      ]
+    },
+    "uptime-kuma": {
+      "ips": [
+        "192.168.99.7"
+      ],
+      "aliases": [
+        "kuma"
+      ]
+    },
+    "homepage": {
+      "ips": [
+        "192.168.99.8"
+      ],
+      "aliases": []
+    },
+    "dc01": {
+      "ips": [
+        "192.168.20.7"
+      ],
+      "aliases": [
+        "vm 101"
+      ]
+    },
+    "dc02": {
+      "ips": [
+        "192.168.20.6"
+      ],
+      "aliases": [
+        "vm 102"
+      ]
+    },
+    "wazuh": {
+      "ips": [
+        "192.168.5.12"
+      ],
+      "aliases": [
+        "manager"
+      ]
+    },
+    "admin-pc": {
+      "ips": [
+        "192.168.5.9"
+      ],
+      "aliases": [
+        "admin pc",
+        "labadmin@admin-pc"
+      ]
+    },
+    "rb5009": {
+      "ips": [
+        "192.168.5.1",
+        "192.168.99.1"
+      ],
+      "aliases": [
+        "router"
+      ]
+    },
+    "aptcache": {
+      "ips": [
+        "192.168.5.4",
+        "10.20.0.20"
+      ],
+      "aliases": [
+        "ct 113"
+      ]
+    },
+    "primenodetls": {
+      "ips": [
+        "192.168.15.9"
+      ],
+      "aliases": []
+    },
+    "buauth": {
+      "ips": [
+        "10.20.0.9"
+      ],
+      "aliases": []
+    },
+    "hcms": {
+      "ips": [
+        "192.168.99.12"
+      ],
+      "aliases": [
+        "ct 120",
+        "hcms-backup"
+      ]
+    },
+    "nextcloud": {
+      "ips": [
+        "192.168.20.2"
+      ],
+      "aliases": [
+        "vm 108",
+        "nextcloud.example.com"
+      ]
+    },
+    "admin-phone": {
+      "ips": [
+        "192.168.20.8"
+      ],
+      "aliases": [
+        "phone",
+        "admin phone",
+        "iphone"
+      ]
+    }
+  },
+  "maintenance": [
+    {
+      "what": "Wazuh agents report to the manager",
+      "src": [
+        "any_local"
+      ],
+      "dst": [
+        "192.168.5.12"
+      ],
+      "ports": [
+        1514,
+        1515
+      ],
+      "ref": "lab-automation-plan 0012, 0013"
+    }
+  ],
+  "hcms_ssh": {
+    "host": "192.168.99.12",
+    "user": "isaac",
+    "key": "/home/agent/.ssh/id_hcms_verify",
+    "known_hosts": "/home/agent/.ssh/known_hosts_hcms"
+  },
+  "known_good": [
+    {
+      "addr": "9.9.9.10",
+      "what": "the admin: work public IP or phone",
+      "ref": "lab-automation-plan 0034 update 2026-12-19 06:45"
+    }
+  ],
+  "rule_test": {
+    "wazuh": {
+      "host": "192.168.5.12",
+      "user": "isaac-rules",
+      "key": "/home/agent/.ssh/id_isaac_wazuh",
+      "known_hosts": "/home/agent/.ssh/known_hosts_isaac_wazuh",
+      "enabled": true
+    },
+    "suricata": {
+      "host": "172.16.255.1",
+      "user": "root",
+      "key": "/home/agent/.ssh/id_isaac_suricata",
+      "known_hosts": "/home/agent/.ssh/known_hosts_isaac_suricata",
+      "enabled": true
+    },
+    "sid_range": [
+      9100000,
+      9199999
+    ],
+    "rule_id_range": [
+      190000,
+      199999
+    ],
+    "max_wazuh_level": 10
+  }
+}

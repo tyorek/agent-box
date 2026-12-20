@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """attack-stories (P11/P12, 2026-11-24): bundle ATT&CK-tagged Wazuh alerts and anomaly-engine findings into
-per-entity attacker stories, have the local model explain them, and send high-severity stories to Claude.
+per-entity attacker stories, have the local model explain them, and send high-severity stories to Grok.
 
 Flow (every 5 minutes, run.sh; judging at most hourly, agent-box-platform 0019):
   1. Collect the last WINDOW_HOURS of
@@ -16,7 +16,7 @@ Flow (every 5 minutes, run.sh; judging at most hourly, agent-box-platform 0019):
      draft stating anything not in that story's data is never delivered. The model writes only the judgement (verdict
      line, What happened / Attack or admin? / Next step); the id, severity, tactics, counts, span, entities and event
      table are printed by this script from the data, and the report's verdict line is assembled here from the
-     per-story verdicts. Only a high or critical story may escalate to Claude (P12); the rest run local-only. A
+     per-story verdicts. Only a high or critical story may escalate to Grok (P12); the rest run local-only. A
      story whose judgement fails keeps its facts and says the model text was withheld.
   6. stories.jsonl keeps every current story for the dashboard (P13) and the digest.
 
@@ -447,6 +447,34 @@ def write_dashboard(e, stories, now, events=()):
                    "alert_groups": alert_groups(list(events), stories)}, f, separators=(",", ":"))
 
 
+def annotate_isaac(stories):
+    """High and critical stories get /isaac's verdict for each external-local address pair (lab-automation-plan
+    0034, 0009 decision 13): Ours / Not ours / Can't tell with its evidence, so the report says whether the lab
+    itself explains the traffic. Read-only and best effort: a failure here never stops the run."""
+    try:
+        sys.path.insert(0, os.path.join(HERE, "..", "isaac"))
+        import isaac
+        nets = isaac.parse_nets(isaac.load_json(isaac.paths()["engine_cfg"], {}))
+    except Exception:
+        return
+    for s in stories:
+        if SEV_RANK[s["severity"]] < SEV_RANK["high"]:
+            continue
+        ips = [x for x in s["entities"] if is_ip(x)]
+        ext = [x for x in ips if isaac.classify(x, nets) == "external"]
+        loc = [x for x in ips if isaac.classify(x, nets) == "local"]
+        out = []
+        for a in ext[:2]:
+            for b in loc[:2]:
+                try:
+                    r = isaac.judge(a, b, when=dt.datetime.fromisoformat(s["last"]))
+                except Exception:
+                    continue
+                out.append({"pair": f"{a} -> {b}", "verdict": r["verdict"], "evidence": [x[:160] for x in r["evidence"][:2]]})
+        if out:
+            s["isaac"] = out
+
+
 def annotate_acks(stories):
     """Alarm acks from the supervisor (state/acks.json, keyed by story id). pending/active review: still reported
     when the story grows, but never pages (ack_quiet). handled: quiet until an event newer than the ack arrives."""
@@ -488,7 +516,7 @@ def flags(s):
 def story_evidence(s, now):
     """What the model sees for one story: that story only, with each event's time also given in CST."""
     keep = ("id", "severity", "tactics", "max_level", "span", "new_span", "events", "new_events", "entities",
-            "techniques", "rules", "all_blocked", "sources", "ack", "ack_note")
+            "techniques", "rules", "all_blocked", "sources", "ack", "ack_note", "isaac")
     st = {k: s[k] for k in keep if k in s}
     st["timeline"] = [dict(t, time_cst=cst(t["ts"])) for t in s["timeline"]]
     return {"generated": now.isoformat(timespec="seconds"),
@@ -581,9 +609,9 @@ def judge(s, now, parts_dir):
     part = os.path.join(parts_dir, f"stories-{now:%Y%m%d-%H%M}-{s['id']}.md")
     run_env = dict(os.environ)
     if SEV_RANK[s["severity"]] < SEV_RANK["high"]:
-        run_env["LLM_MODE"] = "local"        # P12: Claude only for high and critical stories
+        run_env["LLM_MODE"] = "local"        # P12: Grok only for high and critical stories
     cmd = [CFG["llm_report"], "--input", ev_p, "--report", part, "--check-facts",
-           "--task", "Judge this one attacker story per CLAUDE.md.", "--ok-verdict", "Nothing actionable"]
+           "--task", "Judge this one attacker story per AGENTS.md.", "--ok-verdict", "Nothing actionable"]
     if CFG.get("llm_think"):
         cmd += ["--think", str(CFG["llm_think"])]
     try:
@@ -688,6 +716,7 @@ def main():
         })
     stories.sort(key=lambda s: (-SEV_RANK[s["severity"]], -s["max_level"], s["first"]))
     annotate_acks(stories)
+    annotate_isaac(stories)
     def escalated(s):
         """Report a story only when it holds events never judged before AND it is new or got worse because of them:
         a higher max level or a tactic the already-judged events didn't have. A regrouping of old events (new story

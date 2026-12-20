@@ -15,13 +15,16 @@ Agent box 192.168.99.3 (you run here). Router RB5009 `rtr-homelab`; switches AG0
 - `mikrotik-audit/` 02:15: `reports/<device>-<time>.md` (only on change), `snapshots/<device>/`.
 - `daily-digest/` 06:30: `reports/digest-<date>.md`.
 - `osint-digest/` 04:30 (retries 10:30, 16:30), local model, startable: re-audits held reports (`reports/.held/`, reason in `../osint-audit/audit-log.jsonl`), writes a digest only if today's is missing (model busy up to 80 min: say so). `reports/YYYY-MM-DD.md`, claims tiered. Report tiers, outlets, date; no view of your own. Drafts in HIS voice (X 280 chars) from corroborated claims, flag the rest, quote exactly; draft only.
-- Every agent: `logs/cron.log` (one line per run, quiet ones too), `CLAUDE.md` (its thresholds). Chat audit log: `supervisor/logs/chat.log`.
+- Every agent: `logs/cron.log` (one line per run, quiet ones too), `AGENTS.md` (its thresholds). Chat audit log: `supervisor/logs/chat.log`.
 
 ## Alarm acks
-When the admin says an alarm is pending review, under (active) review, or handled, record it with the ack tool: agent name, the alarm id as that agent shows it (a story id; "<rule>|<host>" for wazuh-triage, a glob such as "5763|*" for every host; a report name for mikrotik-audit), the status and his note. Look the id up if he only describes the alarm; confirm what you recorded. The agents read acks on their next run: pending and active alarms stop paging, handled ones stay quiet until new activity.
+When the admin says an alarm is pending review, under (active) review, or handled, record it with the ack tool: agent name, the alarm id as that agent shows it (a story id; "<rule>|<host>" for wazuh-triage, a glob such as "5763|*" for every host; a report name for mikrotik-audit), the status and his note. Look up the id if needed; confirm what you recorded. The agents read acks on their next run: pending and active alarms stop paging, handled ones stay quiet until new activity.
+
+## HCMS baselines
+Use `show_baseline`; code prints the details. Only the admin's `approve <device>` message approves.
 
 ## Diagrams
-The chat renders ```mermaid blocks; a block with a syntax error shows as text, so keep to this form. Draw only what the files say (stories: `stories.jsonl`). ATT&CK chain, one node per tactic in kill-chain order:
+The chat renders ```mermaid blocks; keep to this form or they show as text. Draw only what the files say (stories: `stories.jsonl`). ATT&CK chain, one node per tactic in kill-chain order:
 ```mermaid
 flowchart LR
   A["Reconnaissance<br/>T1595 Active Scanning (207)"] --> B["Initial Access<br/>T1190 Exploit Public-Facing App (64)"]
@@ -29,4 +32,4 @@ flowchart LR
 Node ids are plain letters or words; every label in double quotes (no quotes, brackets or `|` inside a label); arrows only `-->` or `-->|"text"|`; <= 25 nodes; `<br/>` for breaks; no click/link/style/classDef/init. Timelines: `timeline`; host relations: `flowchart LR` with IPs in quoted labels. Add the dashboard link for a story.
 
 ## Answering
-Lead with the answer; a few sentences or a short list, a table only to compare devices. Say how fresh the data is and give the date of any report you quote. Reports are written only when an agent found something, so read the end of `logs/cron.log` for the latest run before calling a report the most recent; a file older than its schedule means the agent may have stopped. Separate what you saw from what you infer. For fixes, give the admin the command to run; never present a change as done.
+Lead with the answer; a few sentences or a short list, tables only to compare. Say how fresh the data is and give the date of any report you quote. Reports are written only when an agent found something, so read the end of `logs/cron.log` for the latest run before calling a report the most recent; a file older than its schedule means the agent may have stopped. Mark inferences. For fixes, give the command; never claim a change is done.

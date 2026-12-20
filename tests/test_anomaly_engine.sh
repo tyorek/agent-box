@@ -119,3 +119,12 @@ print(json.dumps([f(rej, ans), f(rej, []), f(rej[:8] + (2000,), ans), f(rej[:7] 
   f((13.0,) + rej[1:], ans), f(rej[:2] + ("192.168.20.9",) + rej[3:], ans)]))')
 expect "rejecting several late answers from the DC is not a connection; anything else is" \
   "[ '$out' = '[true, false, false, false, false, false]' ]"
+
+# anomaly-engine 0023 (2026-12-18): the apt cache's package downloads are counted apart, with their own ceiling.
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+f = E.apt_upstream
+print(json.dumps([f("10.20.0.20","203.0.113.20",80,"TCP"), f("10.20.0.20","203.0.113.20",443,"TCP"),
+  f("10.20.0.20","203.0.113.20",22,"TCP"), f("10.20.0.7","203.0.113.20",443,"TCP"), f("10.20.0.20","203.0.113.20",443,"UDP"),
+  E.FIXED_CEILING == {"backup_upload": "backup upload", "apt_upstream": "apt cache download"}]))')
+expect "only the apt cache's http/https downloads are counted apart" "[ '$out' = '[true, true, false, false, false, true]' ]"

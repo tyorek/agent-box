@@ -1,0 +1,14 @@
+#!/bin/sh
+# Forced command on fw-edge (OPNsense) for isaac rule proposals (lab-automation-plan 0034, 0008 decision 14).
+# The only verb is test-suricata: the rule arrives on stdin, is written to a temp file and checked with suricata -T
+# against the live config (-S loads only that file). Nothing is installed: fw-edge rules come from the pinned
+# drop-in (opnsense-edge-firewall 0026), so a deploy is the admin's.
+[ "${SSH_ORIGINAL_COMMAND:-$1}" = "test-suricata" ] || { echo "verb not allowed"; exit 126; }
+T=$(mktemp -d /tmp/isaac-rule.XXXXXX) || exit 1
+trap 'rm -rf "$T"' EXIT
+head -c 4096 > "$T/candidate.rules"
+[ "$(wc -l < "$T/candidate.rules")" -le 1 ] || { echo "candidate rejected: more than one line"; exit 1; }
+grep -q '^alert ' "$T/candidate.rules" || { echo "candidate rejected: not an alert rule"; exit 1; }
+/usr/local/bin/suricata -T -c "${ISAAC_SURICATA_YAML:-/usr/local/etc/suricata/suricata.yaml}" -S "$T/candidate.rules" -l "$T" >"$T/out" 2>&1 \
+    || { tail -c 300 "$T/out"; exit 1; }
+echo "suricata -T passed"

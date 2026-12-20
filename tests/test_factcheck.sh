@@ -1,6 +1,6 @@
 #!/bin/bash
 # lib/factcheck.py and llm-report --check-facts: the 2026-11-30 093fe22359 summary is caught, a faithful one passes,
-# a failing draft gets one retry, and a draft that fails twice is never delivered (fake local model, stub claude).
+# a failing draft gets one retry, and a draft that fails twice is never delivered (fake local model, stub grok).
 . "$(dirname "$0")/lib.sh"
 python3 - "$AGENTS_DIR" > "$T/fc.out" 2>&1 <<'PY'
 import json, sys
@@ -31,7 +31,7 @@ while read -r l; do echo "$l"; done < "$T/fc.out"
 
 # ---- llm-report --check-facts end to end, fake Ollama /v1/messages that answers from a queue
 D="$T/job"; mkdir -p "$D/reports"
-printf '# job\n@%s/lib/prompts/common.md\n\n## Report\nFirst line `Nothing actionable` or `Needs attention: ` and a reason.\n' "$AGENTS_DIR" > "$D/CLAUDE.md"
+printf '# job\n@%s/lib/prompts/common.md\n\n## Report\nFirst line `Nothing actionable` or `Needs attention: ` and a reason.\n' "$AGENTS_DIR" > "$D/AGENTS.md"
 echo '{"story": {"id": "093fe22359", "severity": "medium", "max_level": 10, "entities": ["ip:128.199.182.55"], "timeline": [{"ts": "2026-11-30T13:21:05Z", "time_cst": "07:21", "level": 5}]}}' > "$D/in.json"
 python3 - "$T/llm" >/dev/null 2>&1 <<'PY' &
 import http.server, json, socketserver, sys, os
@@ -66,15 +66,15 @@ out=$(run); rc=$?
 expect "two failing drafts with LLM_MODE=local: no report, exit 1" "[ $rc -eq 1 ] && [ ! -e '$D/reports/r.md' ]"
 expect "the rejected draft is kept in reports/.local with what was wrong" "grep -q 'REJECTED: not in the input' '$D/reports/.local/r.md'"
 
-cat > "$T/stubs/claude" <<'SH'
+cat > "$T/stubs/grok" <<'SH'
 #!/bin/bash
-p="$2"; r="${p##*Write the report to }"; r="${r%% and only that file.*}"; printf 'Needs attention: written by claude stub\n' > "$r"
+p="$2"; r="${p##*Write the report to }"; r="${r%% and only that file.*}"; printf 'Needs attention: written by grok stub\n'
 SH
-chmod +x "$T/stubs/claude"
+chmod +x "$T/stubs/grok"
 printf 'LOCAL_LLM_URL=http://127.0.0.1:%s\nLLM_MODE=auto\n' "$(cat "$T/llm/port")" > "$AGENT_ENV"
 rm -rf "$D/reports"; mkdir -p "$D/reports"; echo "$BAD" > "$T/llm/q1"; echo "$BAD" > "$T/llm/q2"
 out=$(run); rc=$?
-expect "two failing drafts with LLM_MODE=auto escalate to Claude" "[ $rc -eq 0 ] && grep -q 'claude stub' '$D/reports/r.md' && grep -q 'failed the fact check twice' '$D/reports/r.md'"
+expect "two failing drafts with LLM_MODE=auto escalate to Grok" "[ $rc -eq 0 ] && grep -q 'grok stub' '$D/reports/r.md' && grep -q 'failed the fact check twice' '$D/reports/r.md'"
 
 rm -rf "$D/reports"; mkdir -p "$D/reports"; printf 'LOCAL_LLM_URL=http://127.0.0.1:%s\nLLM_MODE=local\n' "$(cat "$T/llm/port")" > "$AGENT_ENV"
 echo "$BAD" > "$T/llm/q1"

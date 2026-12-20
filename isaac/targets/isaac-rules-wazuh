@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Forced command on the Wazuh manager for isaac rule proposals (lab-automation-plan 0034, 0008 decision 14).
+
+Run by sshd as `restrict,from=<CT 107>,command=` for the isaac-rules account: the only verbs are test-wazuh and
+deploy-wazuh, with the rule XML and a sample eve alert on stdin (separated by a ---SAMPLE--- line). Nothing from the
+client is ever placed in a shell. test installs the candidate as /var/ossec/etc/rules/isaac_rules.xml, runs wazuh-logtest -v (-q prints nothing without a tty)
+on the sample, checks that the proposed rule id fired, and always restores the previous file. deploy does the same and
+keeps the file only when the check passes, then reloads analysisd. Never touches any other rules file.
+"""
+import os, re, shutil, subprocess, sys
+import xml.etree.ElementTree as ET
+
+RULES = os.environ.get("ISAAC_RULES_FILE", "/var/ossec/etc/rules/isaac_rules.xml")
+LOGTEST = os.environ.get("ISAAC_LOGTEST", "/var/ossec/bin/wazuh-logtest")
+RELOAD = os.environ.get("ISAAC_RELOAD", "/var/ossec/bin/wazuh-control")
+
+
+def fail(msg, rc=1):
+    print(msg); sys.exit(rc)
+
+
+def main():
+    verb = (os.environ.get("SSH_ORIGINAL_COMMAND") or (sys.argv[1] if len(sys.argv) > 1 else "")).strip()
+    if verb not in ("test-wazuh", "deploy-wazuh"):
+        fail("verb not allowed", 126)
+    xml, _, sample = sys.stdin.read().partition("\n---SAMPLE---\n")
+    try:
+        root = ET.fromstring(xml)
+        rules = list(root.iter("rule"))
+        assert len(rules) == 1 and 190000 <= int(rules[0].get("id")) <= 199999 and int(rules[0].get("level")) <= 10
+        assert not list(root.iter("active-response")) and "\n" not in sample.strip()
+    except Exception:
+        fail("candidate rejected: not one alert-only rule in the proposal range")
+    rid = rules[0].get("id")
+    old = RULES + ".isaac-prev"
+    had = os.path.exists(RULES)
+    if had:
+        shutil.copy2(RULES, old)
+    ok = False
+    try:
+        with open(RULES, "w") as f:
+            f.write(xml)
+        p = subprocess.run([LOGTEST, "-v"], input=sample.strip() + "\n", capture_output=True, text=True, timeout=60)
+        ok = p.returncode == 0 and re.search(r"id: '%s'" % rid, p.stdout + p.stderr) is not None
+        if not ok:
+            print("logtest did not fire rule " + rid + ": " + (p.stdout + p.stderr).strip()[-200:])
+    except Exception as e:
+        print("logtest error: " + type(e).__name__)
+    keep = ok and verb == "deploy-wazuh"
+    if not keep:
+        if had:
+            shutil.move(old, RULES)
+        else:
+            os.path.exists(RULES) and os.remove(RULES)
+    elif had:
+        os.remove(old)
+    if keep:
+        r = subprocess.run([RELOAD, "reload"], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            print("reload failed: " + (r.stderr or r.stdout).strip()[-200:])
+            sys.exit(1)
+    if not ok:
+        sys.exit(1)
+    print(("deployed rule " if keep else "logtest fired rule ") + rid)
+
+
+if __name__ == "__main__":
+    main()

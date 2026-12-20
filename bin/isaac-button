@@ -1,0 +1,17 @@
+#!/bin/bash
+# bin/isaac-button -- the forced command for the HCMS /isaac button (lab-automation-plan 0035).
+# CT 120 reaches CT 107 with one ssh key whose authorized_keys line is
+#   restrict,from="192.168.99.12",command="/home/agent/agents/bin/isaac-button" ssh-ed25519 AAAA... hcms-isaac-button
+# so the only thing that key can run is this script, and this script accepts exactly one request:
+#   button DEVICE BACKUP_ID USER
+# It scans that stored backup and, if it is intact, approves the baseline through supervisor/baselines.py. The override
+# token (~/.config/hcms-override.token) never leaves this box. The last stdout line is the JSON report.
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+req="${SSH_ORIGINAL_COMMAND:-}"
+re='^button ([A-Za-z0-9._-]{1,64}) ([A-Za-z0-9._:-]{1,64}) ([A-Za-z0-9._@-]{1,40})$'
+if [[ "$req" =~ $re ]] && [[ "${BASH_REMATCH[1]}" != "." && "${BASH_REMATCH[1]}" != ".." ]]; then
+    exec python3 "$here/isaac/backup.py" "${BASH_REMATCH[1]}" --backup "${BASH_REMATCH[2]}" --approve --by "${BASH_REMATCH[3]}" --json
+fi
+echo '{"error": "rejected: the only request is: button DEVICE BACKUP_ID USER"}'
+exit 3

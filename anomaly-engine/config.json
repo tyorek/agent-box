@@ -55,7 +55,9 @@
     "ports": [53, 853]
   },
   "_backup_upload_doc": "anomaly-engine 0021: pibox's OneDrive upload (pve-guest-backups 0013), capped at 10 Mbit/s = 4.5 GB an hour (0015). Above the ceiling it still alerts.",
-  "backup_upload": {"src": ["10.20.0.2"], "dst": ["13.107.136.0/22"], "ports": [443], "max_bytes_per_hour": 5500000000},
+  "backup_upload": {"src": ["192.168.5.5", "10.20.0.2"], "dst": ["13.107.136.0/22"], "ports": [443], "max_bytes_per_hour": 5500000000},
+  "_apt_upstream_doc": "anomaly-engine 0023: the apt cache (CT 113, 10.20.0.20) downloads packages from the repositories over http/https from its DMZ leg. Counted apart from dmz_bytes_out and only reported above a fixed hourly ceiling (2 GB, far above a full upgrade of every client). Story 5a79adbf7b (2026-12-18 04:00 CST) was ~190 KB of routine package traffic against a ~10 KB baseline.",
+  "apt_upstream": {"src": ["10.20.0.20"], "ports": [80, 443], "max_bytes_per_hour": 2000000000},
   "_router_doc": "RB5009 addresses a DMZ host should never reach except caddy -> 192.168.5.1:80. Confirmed ones only; add the other bridge gateways.",
   "router_addresses": [
     "192.168.5.1",

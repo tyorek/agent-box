@@ -11,7 +11,7 @@ more coverage, or a watchlist match) -> code-level hints: attribution ("accordin
 statement") and near-duplicate text -> judge each story twice (thinking on, then thinking off as a
 cross-check) -> code checks on the result -> reports/YYYY-MM-DD.md. Primary documents (Federal Register,
 Congress.gov, White House, State) are listed separately and linked to stories; they never count as a side.
-CLAUDE.md holds only the judge rules: it is the system prompt for every judge call.
+AGENTS.md holds only the judge rules: it is the system prompt for every judge call.
 """
 import datetime as dt
 import email.utils
@@ -271,7 +271,7 @@ def judge(articles, think):
         a["text"] = f"{a['title']}. {a['summary'][: S.get('judge_chars', 450)]}"  # what cited sentences are checked against
         kind = ", OPINION" if is_opinion(a.get("link")) else ""
         lines.append(f"[{aid}] ({a['bucket']}{kind}) {a['outlet']}: {a['text']}{hint}")
-    system = LLM.agentlib.load_prompt(os.path.join(HERE, "CLAUDE.md"))
+    system = LLM.agentlib.load_prompt(os.path.join(HERE, "AGENTS.md"))
     text, _usage = LLM.call_local(CFG, system, "Articles:\n" + "\n\n".join(lines), think)
     return json.loads(text[text.find("{"): text.rfind("}") + 1]), ids
 

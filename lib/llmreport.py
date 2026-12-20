@@ -1,42 +1,43 @@
-"""llmreport (lib/llmreport.py, run as bin/llm-report) -- write an agent report with the local model, escalating to Claude.
+"""llmreport (lib/llmreport.py, run as bin/llm-report) -- write an agent report with the local model, escalating to Grok.
 
 The code lives here so other agents can import it (osint-digest uses load_settings and
 call_local); bin/llm-report is the command. Called from
-each agent's run.sh in place of the old `claude -p` line, from inside the agent's
-own folder (so ./CLAUDE.md is that agent's instructions):
+each agent's run.sh in place of the old outside-model CLI line, from inside the agent's
+own folder (so ./AGENTS.md is that agent's instructions):
 
     llm-report --input /tmp/alerts.json --report reports/x.md \
-               --task "Triage the alerts per CLAUDE.md." \
+               --task "Triage the alerts per AGENTS.md." \
                --ok-verdict "Nothing actionable"
 
 What it does:
-  1. Sends CLAUDE.md, with its @imports expanded (agentlib.load_prompt), as the system prompt, and the input file (inline) to the
+  1. Sends AGENTS.md, with its @imports expanded (agentlib.load_prompt), as the system prompt, and the input file (inline) to the
      local model on the LLM container, Anthropic Messages API, thinking off
      unless --think N gives it a thinking-token budget.
   2. Reads the report's verdict line (the first line that isn't a heading).
      If it contains one of the --ok-verdict phrases, the local report is final.
   3. Otherwise -- the verdict flags something, or the local call failed, or the
-     input is too big for the model's context -- it runs the original
-     `claude -p` command so Claude writes the report instead. A flagged local
-     draft is kept in reports/.local/ for comparison; if Claude fails too, that
-     draft becomes the report so the run still produces something.
+     input is too big for the model's context -- it calls
+     Grok (the xAI API when XAI_API_KEY is set, else the signed-in Grok Build CLI) so Grok writes
+     the report instead. A flagged local draft is kept in reports/.local/ for comparison; if Grok
+     fails too, that draft becomes the report so the run still produces something.
+     Grok is the only outside model.
   --no-escalate-on-flag: only escalate on failure (used by daily-digest, whose
   flags come from fixed thresholds, not judgment).
   --check-facts: before a local report is accepted, lib/factcheck.py confirms every IP, story id,
   technique, tactic name, clock time, level, severity and rule number it states is in the input.
   A draft that fails gets one corrective retry; if that fails too it is never delivered: it is kept
-  in reports/.local/ and the run escalates to Claude, or with LLM_MODE=local writes no report (exit 1),
+  in reports/.local/ and the run escalates to Grok, or with LLM_MODE=local writes no report (exit 1),
   so the caller can fall back to facts from code.
 
 Settings, from the environment or /home/agent/.config/agent.env (only these
 keys are read from that file):
-  LLM_MODE                  auto (default) | local (never call Claude) |
-                            claude (skip the local model: the old behaviour)
+  LLM_MODE                  auto (default) | local (never call Grok) |
+                            grok (skip the local model). claude is rejected: Claude was removed.
   LOCAL_LLM_URL             default http://192.168.99.9:11434
   LOCAL_LLM_MODEL           default gemma4:12b-it-qat
   LOCAL_LLM_TIMEOUT         seconds per request, default 300
   LOCAL_LLM_MAX_INPUT_CHARS default 60000 (roughly what fits a 32K context
-                            next to CLAUDE.md and the answer)
+                            next to AGENTS.md and the answer)
 
 Stdlib only. Log lines go to stdout, which run.sh sends to logs/cron.log.
 Exit 0 when a report was written, 1 when nothing was.
@@ -47,25 +48,30 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
+import tempfile
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agentlib  # noqa: E402
 import factcheck  # noqa: E402
 
 AGENT_ENV = agentlib.AGENT_ENV
 KEYS = ("LLM_MODE", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_TIMEOUT",
-        "LOCAL_LLM_MAX_INPUT_CHARS")
+        "LOCAL_LLM_MAX_INPUT_CHARS", "XAI_API_KEY", "XAI_MODEL", "XAI_URL")
 DEFAULTS = {
     "LLM_MODE": "auto",
     "LOCAL_LLM_URL": "http://192.168.99.9:11434",
     "LOCAL_LLM_MODEL": "gemma4:12b-it-qat",
     "LOCAL_LLM_TIMEOUT": "300",
     "LOCAL_LLM_MAX_INPUT_CHARS": "60000",
+    "XAI_API_KEY": "",
+    "XAI_MODEL": "grok-4.7",
+    "XAI_URL": "https://api.x.ai/v1",
 }
 
 LOCAL_RULES = """
@@ -144,25 +150,81 @@ def is_ok(verdict, phrases):
     return any(p.casefold() in v for p in phrases)
 
 
-def run_claude(args):
-    prompt = (f"{args.task} The input is in {args.input}. "
-              f"Write the report to {args.report} and only that file.")
-    cmd = ["claude", "-p", prompt,
-           "--allowedTools", "Read", f"Write({args.reports_glob})", f"Edit({args.reports_glob})",
-           "--max-turns", str(args.max_turns)]
-    if not shutil.which("claude"):
-        log("claude CLI not found, cannot escalate")
+def call_grok_cli(cfg, prompt):
+    """The Grok Build CLI on the subscription sign-in (`grok login`), every tool denied, from an empty folder."""
+    exe = shutil.which("grok") or os.path.expanduser("~/.local/bin/grok")
+    with tempfile.TemporaryDirectory() as empty, tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+        f.write(prompt)
+        f.flush()
+        cmd = [exe, "--prompt-file", f.name, "--max-turns", "1", "--permission-mode", "dontAsk",
+               "--disable-web-search", "--no-subagents", "--no-memory", "--no-plan"]
+        for tool in ("Bash", "Read", "Edit", "Write", "Grep", "WebFetch", "MCPTool"):
+            cmd += ["--deny", tool]
+        # Output goes to a file, not a pipe: a helper Grok leaves behind would hold a pipe open past the timeout.
+        with tempfile.TemporaryFile("w+") as out:
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                     cwd=empty, start_new_session=True)
+            except OSError as e:
+                raise RuntimeError(f"grok failed: {e}")
+            try:
+                rc = p.wait(timeout=float(cfg["LOCAL_LLM_TIMEOUT"]))
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("grok timed out")
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            out.seek(0)
+            text = out.read().strip()
+    if rc != 0 or not text:
+        raise RuntimeError(f"grok exited {rc}")
+    return text
+
+
+def call_grok(cfg, system, user):
+    """One Grok answer: the xAI API when XAI_API_KEY is set, else the signed-in CLI.
+    Raises RuntimeError on any failure."""
+    if not cfg["XAI_API_KEY"]:
+        return call_grok_cli(cfg, system + "\n\n" + user)
+    body = json.dumps({"model": cfg["XAI_MODEL"], "messages": [
+        {"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
+    req = urllib.request.Request(
+        cfg["XAI_URL"].rstrip("/") + "/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["XAI_API_KEY"],
+                 "User-Agent": "lab-llm-report"})
+    try:
+        with urllib.request.urlopen(req, timeout=float(cfg["LOCAL_LLM_TIMEOUT"])) as r:
+            text = (json.load(r)["choices"][0]["message"]["content"] or "").strip()
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        raise RuntimeError(f"grok failed: {e}")
+    if not text:
+        raise RuntimeError("grok returned an empty answer")
+    return text
+
+
+def run_grok(cfg, args):
+    """Grok over the xAI API: the prompt and the input go in the request, the reply is the report."""
+    try:
+        with open(args.input, errors="replace") as f:
+            data = f.read()
+        system = agentlib.load_prompt(args.prompt_file) + LOCAL_RULES
+        text = call_grok(cfg, system, f"{args.task}\n\n<input>\n{data}\n</input>")
+    except (OSError, RuntimeError) as e:
+        log(f"{e}, skipping Grok")
         return False
-    before = os.path.getmtime(args.report) if os.path.exists(args.report) else None
-    os.makedirs("logs", exist_ok=True)
     os.makedirs(os.path.dirname(args.report) or ".", exist_ok=True)
-    with open("logs/run.log", "a") as out:
-        rc = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT).returncode
-    wrote = (os.path.exists(args.report) and os.path.getsize(args.report) > 0
-             and os.path.getmtime(args.report) != before)
-    if rc != 0 or not wrote:
-        log(f"claude exited {rc}, report {'written' if wrote else 'not written'} (see logs/run.log)")
-    return wrote
+    with open(args.report, "w") as f:
+        f.write(clean(text))
+    return True
+
+
+def run_backup(cfg, args):
+    """Grok is the only outside model; return "Grok" if it wrote the report, else None."""
+    if args.backup_input:
+        args = argparse.Namespace(**{**vars(args), "input": args.backup_input})
+    return "Grok" if run_grok(cfg, args) else None
 
 
 def write(path, text, footer):
@@ -179,8 +241,11 @@ def main():
     ap.add_argument("--ok-verdict", action="append", default=[],
                     help="verdict phrase meaning nothing to flag (repeatable)")
     ap.add_argument("--no-escalate-on-flag", action="store_true")
-    ap.add_argument("--claude-md", default="CLAUDE.md")
-    ap.add_argument("--reports-glob", default="reports/*")
+    ap.add_argument("--prompt-file", "--claude-md", dest="prompt_file", default="AGENTS.md",
+                    help="the agent's prompt file (default AGENTS.md; --claude-md is the old name, still accepted)")
+    ap.add_argument("--backup-rotate", action="store_true",
+                    help="deprecated, no effect: the backup is always Grok (kept so callers still run)")
+    ap.add_argument("--backup-input", help="file Grok gets instead of --input")
     ap.add_argument("--think", type=int, default=0,
                     help="thinking-token budget for the local model (0 = off, the default)")
     ap.add_argument("--max-turns", type=int, default=6)
@@ -201,29 +266,37 @@ def main():
                   f"{', fact-checked' if checked['ok'] else ''}); {reason}, not escalated (LLM_MODE=local)")
             log(f"{name}: {reason}; kept local report (LLM_MODE=local)")
             return 0
-        log(f"{name}: {reason}; escalating to Claude")
-        if run_claude(args):
+        who = "Grok"
+        log(f"{name}: {reason}; escalating to {who}")
+        writer = run_backup(cfg, args)
+        if writer:
             with open(args.report, "a") as f:
-                f.write(f"\n---\n_Written by Claude ({reason})._\n")
-            log(f"{name}: written by Claude")
+                f.write(f"\n---\n_Written by {writer} ({reason})._\n")
+            log(f"{name}: written by {writer}")
             return 0
         if draft is not None:
             write(args.report, draft, f"Written by {cfg['LOCAL_LLM_MODEL']} (local); "
-                  f"{reason}, and the Claude escalation failed")
-            log(f"{name}: Claude failed, kept the local draft as the report")
+                  f"{reason}, and the Grok escalation failed")
+            log(f"{name}: Grok failed, kept the local draft as the report")
             return 0
         log(f"{name}: no report written")
         return 1
 
     if mode == "claude":
-        return escalate("LLM_MODE=claude")
+        log(f"{name}: LLM_MODE=claude is no longer supported: Claude was removed; use auto, local or grok")
+        return 1
+    if mode == "grok":
+        return escalate("LLM_MODE=grok")
+    if mode not in ("auto", "local"):
+        log(f"{name}: unknown LLM_MODE={mode}; use auto, local or grok")
+        return 1
 
     try:
         with open(args.input, errors="replace") as f:
             data = f.read()
-        system = agentlib.load_prompt(args.claude_md) + LOCAL_RULES
+        system = agentlib.load_prompt(args.prompt_file) + LOCAL_RULES
     except OSError as e:
-        log(f"{name}: cannot read input or CLAUDE.md: {e}")
+        log(f"{name}: cannot read input or AGENTS.md: {e}")
         return 1
     if not data.strip():
         data = "(the input file is empty)"
@@ -278,7 +351,7 @@ def main():
     draft_dir = os.path.join(os.path.dirname(args.report) or ".", ".local")
     os.makedirs(draft_dir, exist_ok=True)
     write(os.path.join(draft_dir, name), text,
-          f"Local draft by {cfg['LOCAL_LLM_MODEL']} ({stats}); escalated to Claude")
+          f"Local draft by {cfg['LOCAL_LLM_MODEL']} ({stats}); escalated to Grok")
     return escalate(f"local model flagged: {verdict[:80]}", draft=text)
 
 

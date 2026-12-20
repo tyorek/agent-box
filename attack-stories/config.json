@@ -36,7 +36,7 @@
     "siem",
     "fw-edge",
     "anomaly-engine",
-    "claude_agents",
+    "agent-box",
     "proxmox",
     "pibox",
     "SYSTEM",
@@ -172,7 +172,7 @@
     ],
     "agent_names": {
       "buauth": "bauth",
-      "agents": "claude_agents",
+      "agents": "agent-box",
       "pve": "proxmox",
       "wazuh": "siem"
     }

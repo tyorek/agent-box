@@ -2,7 +2,7 @@
 # daily-digest/run.sh
 # Once a day: collects Proxmox health, DNS resolver health (Technitium stats,
 # direct probes, the router's DNS fallback state) and the last 24 hours of the
-# other agents' reports and run logs into one input file, then has Claude write
+# other agents' reports and run logs into one input file, then has the model write
 # a single morning digest. Which agents are rolled up comes from agents.json
 # (bin/agents digest). Each collector fails independently: a failure is
 # written into the input as an ERROR line instead of stopping the script, so
@@ -27,7 +27,7 @@ TECHNITIUM=(
 )
 
 # Direct DNS probes from the agent box: resolver-ip  name.
-# Edit to taste; CLAUDE.md says what result each one should give.
+# Edit to taste; AGENTS.md says what result each one should give.
 PROBES=(
     "192.168.15.9 example.com"
     "192.168.15.9 dc01.ad.example.com"
@@ -172,7 +172,7 @@ echo '```'
 echo '```'
 }
 
-gather() { collect; ./collect-nas.sh; ./collect-unbound.sh; }
+gather() { collect; ./collect-isaac-button.sh; ./collect-nas.sh; ./collect-unbound.sh; }
 # --collect-only: print the input to stdout (the supervisor's live snapshot); no report, no Kuma push.
 if [ "${1:-}" = "--collect-only" ]; then KUMA_PUSH_DAILY_DIGEST=""; gather; exit 0; fi
 gather > "$INPUT"
@@ -181,7 +181,7 @@ agent_log "collected $(wc -c < "$INPUT") bytes of input, writing ${REPORT}"
 "$AGENTS_DIR/bin/llm-report" \
   --input "$INPUT" \
   --report "$REPORT" \
-  --task "Write today's daily digest per CLAUDE.md from the collected input." \
+  --task "Write today's daily digest per AGENTS.md from the collected input." \
   --ok-verdict "All clear" \
   --no-escalate-on-flag
 

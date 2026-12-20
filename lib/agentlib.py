@@ -12,8 +12,8 @@ What lives here is what the agents used to copy into each file:
   kuma_push(var, ...)   push an Uptime Kuma monitor named by its agent.env variable
   discord_post(var, text)  post to a Discord channel webhook named by its agent.env variable
   registry()            agents.json, the one list of agents (see bin/agents)
-  load_prompt(path)     a CLAUDE.md with its `@path` import lines expanded (the local model's view of
-                        what Claude Code expands itself)
+  load_prompt(path)     a AGENTS.md with its `@path` import lines expanded (the local model's view of
+                        what an outside CLI expands itself)
   ack_set/ack_for/acks  alarm acknowledgments (pending_review, active_review, handled) that the
                         supervisor writes and the agents read; one file, state/acks.json (see bin/ack)
 """
@@ -99,7 +99,7 @@ def registry(path=None):
 
 def load_prompt(path, _depth=0):
     """Read a prompt file and expand lines that are exactly `@relative/or/absolute/path`, the import syntax
-    Claude Code uses for CLAUDE.md. Relative paths resolve against the importing file's folder."""
+    formerly expanded by the outside CLI for AGENTS.md. Relative paths resolve against the importing file's folder."""
     base = _os.path.dirname(_os.path.abspath(path))
     out = []
     with open(path) as f:

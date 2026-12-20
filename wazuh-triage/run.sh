@@ -95,7 +95,7 @@ agent_log "$COUNT distinct alert group(s), running triage -> ${REPORT}"
 "$AGENTS_DIR/bin/llm-report" \
   --input "$RUN_TMP/alerts.json" \
   --report "$REPORT" \
-  --task "Triage these deduplicated Wazuh alerts (level 7 and up, new or changed since the last run) per CLAUDE.md and write the report." \
+  --task "Triage these deduplicated Wazuh alerts (level 7 and up, new or changed since the last run) per AGENTS.md and write the report." \
   --ok-verdict "Nothing actionable"
 
 # Only mark these groups as seen after a successful report, so a failed

@@ -20,7 +20,7 @@
     },
     "osint-digest": {
       "schedule": "30 4,10,16 * * *",
-      "summary": "nightly cross-outlet news digest, audited by Claude before publishing; 10:30 and 16:30 retry held audits",
+      "summary": "nightly cross-outlet news digest, audited by Grok before publishing; 10:30 and 16:30 retry held audits",
       "supervisor": {"runnable": true, "match": "osint|news"}
     },
     "anomaly-engine": {
@@ -33,6 +33,30 @@
       "on_ack": "after_ack.py",
       "supervisor": {"runnable": true, "match": "attack|stor(y|ies)|mitre|att&?ck|chain"},
       "digest": {"collector": "collect-attack-stories.sh"}
+    },
+    "hcms-dc-audit": {
+      "schedule": "40 5 * * *",
+      "summary": "learn-only triage of pending HCMS baselines: DC",
+      "supervisor": {"runnable": true, "match": "dc|domain ?controller|gpo"},
+      "digest": {"log_lines": 8, "reports": true}
+    },
+    "hcms-dns-audit": {
+      "schedule": "45 5 * * *",
+      "summary": "learn-only triage of pending HCMS baselines: DNS resolver",
+      "supervisor": {"runnable": true, "match": "dns|resolver|unbound|technitium"},
+      "digest": {"log_lines": 8, "reports": true}
+    },
+    "hcms-linux-audit": {
+      "schedule": "50 5 * * *",
+      "summary": "learn-only triage of pending HCMS baselines: Linux and pve",
+      "supervisor": {"runnable": true, "match": "linux|host config"},
+      "digest": {"log_lines": 8, "reports": true}
+    },
+    "grok-approver": {
+      "schedule": "55 5 * * *",
+      "summary": "Grok audits the approvable HCMS baselines and approves them",
+      "supervisor": {"runnable": true, "match": "grok|approv"},
+      "digest": {"log_lines": 12, "reports": true}
     }
   }
 }

@@ -5,6 +5,7 @@ export AGENTS_DIR="$T/agents" AGENT_ENV="$T/agent.env" TMPDIR="$T/tmp" SSH_KEY="
 mkdir -p "$AGENTS_DIR" "$TMPDIR" "$T/stubs"; : > "$AGENT_ENV"
 cp -a "$ROOT/." "$AGENTS_DIR/"; rm -rf "$AGENTS_DIR/.git"
 export PATH="$T/stubs:$PATH"
+printf '#!/bin/bash\nexit 1\n' > "$T/stubs/grok"; chmod +x "$T/stubs/grok"   # no test ever reaches the real Grok
 expect() { if eval "$2"; then echo "ok $1"; else echo "FAIL $1"; fi; }
 start_kuma() {   # fake Uptime Kuma push endpoint; each push lands in $T/kuma.log as decoded 'status=.. msg=..'
     python3 - "$T/kuma.log" >/dev/null 2>&1 <<'PY' &
