@@ -60,4 +60,4 @@ This repository is shared **as is**, for reference and learning. It is a persona
 
 ## License
 
-The code and documentation in this repository are released under the [MIT License](LICENSE), an open-source license, unless a file or folder states otherwise.
+The code and documentation in this repository are released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a source-available license, unless a file or folder states otherwise.
