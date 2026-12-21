@@ -42,8 +42,8 @@ class H(http.server.BaseHTTPRequestHandler):
         q = sorted(x for x in os.listdir(d) if x.startswith("q"))
         text = open(os.path.join(d, q[0])).read() if q else "Nothing actionable"
         if q: os.remove(os.path.join(d, q[0]))
-        open(os.path.join(d, "calls.log"), "a").write(json.dumps(body["messages"][0]["content"])[-300:] + "\n")
-        out = json.dumps({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
+        open(os.path.join(d, "calls.log"), "a").write(json.dumps(body["messages"][-1]["content"])[-300:] + "\n")
+        out = json.dumps({"choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
 s = socketserver.TCPServer(("127.0.0.1", 0), H); open(os.path.join(d, "port"), "w").write(str(s.server_address[1])); s.serve_forever()

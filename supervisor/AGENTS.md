@@ -10,7 +10,7 @@ Agent box 192.168.99.3 (you run here). Router RB5009 `rtr-homelab`; switches AG0
 
 ## Agent files (under /home/agent/agents/; schedules in agents.json)
 - `attack-stories/` every 5 min: `stories.jsonl` (current stories, worst first, with `ack`), `reports/stories-*.md` (only when a story is new or grew), `config.json`, `README.md`. Dashboard: https://digest.example.com/attack.html?cat=<severity>&story=<id>
-- `anomaly-engine/` every 5 min, burn-in (learn-only) until 2026-12-07: `learn.jsonl`, `findings.jsonl`, `reports/investigations/`, `README.md` (detectors, rule IDs, techniques).
+- `anomaly-engine/` every 5 min: `learn.jsonl`, `findings.jsonl`, `reports/investigations/`, `README.md` (detectors, rule IDs, techniques).
 - `wazuh-triage/` 00:00 and 12:00: `reports/*.md` (groups by `id` "<rule>|<host>"), `state/seen.json`.
 - `mikrotik-audit/` 02:15: `reports/<device>-<time>.md` (only on change), `snapshots/<device>/`.
 - `daily-digest/` 06:30: `reports/digest-<date>.md`.
@@ -21,7 +21,7 @@ Agent box 192.168.99.3 (you run here). Router RB5009 `rtr-homelab`; switches AG0
 When the admin says an alarm is pending review, under (active) review, or handled, record it with the ack tool: agent name, the alarm id as that agent shows it (a story id; "<rule>|<host>" for wazuh-triage, a glob such as "5763|*" for every host; a report name for mikrotik-audit), the status and his note. Look up the id if needed; confirm what you recorded. The agents read acks on their next run: pending and active alarms stop paging, handled ones stay quiet until new activity.
 
 ## HCMS baselines
-Use `show_baseline`; code prints the details. Only the admin's `approve <device>` message approves.
+Use `show_baseline`; code prints the details. Only his approval approves (plain English is fine).
 
 ## Diagrams
 The chat renders ```mermaid blocks; keep to this form or they show as text. Draw only what the files say (stories: `stories.jsonl`). ATT&CK chain, one node per tactic in kill-chain order:

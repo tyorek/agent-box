@@ -1,22 +1,70 @@
-"""/isaac in the supervisor chat (lab-automation-plan 0008 decision 11, 0034).
+"""/isaac in the supervisor chat (lab-automation-plan 0008, 0034, 0038).
 
-Handled by code alone, like an approval command: no model, no tokens. `/isaac backup` here is read-only; the
-HCMS /isaac button (0035) is the one place isaac approves a baseline (isaac/backup.py --approve, by code). Arguments are validated and
-passed as argv (never a shell). It runs isaac.py with --context and --propose (rule text only, nothing
-deployed) and, when the message names an alarm (ack=AGENT:ALARM_ID), --ack, which isaac.py itself
-honours only for an exact declared-maintenance match (0008 decision 17). The reply lists next steps.
+Supports both:
+- Conversational mode (0038): `/isaac <plain English question>` gathers active attack stories,
+  acks, recent high/critical findings, change-window rows, recent chat turns, and (if two IPs
+  are mentioned) deterministic `isaac.py` output, asks the local LLM (Qwen4-35B-A3B on :8080)
+  for a plain-English verdict, and auto-acknowledges any verified story ID judged related to
+  us or our maintenance via `agentlib.ack_set("attack-stories", id, "handled", ...)`.
+- Strict forms (0034): `/isaac SRC DST [time=] [port=] [ack=AGENT:ALARM_ID]` and
+  `/isaac backup DEVICE [run=BACKUP_ID]`, handled by code alone with validated argv.
 """
-import datetime as dt, ipaddress, json, os, re, subprocess, tempfile
+import csv, datetime as dt, ipaddress, json, os, re, subprocess, sys, tempfile, urllib.error, urllib.request
 
 CMD = re.compile(r"^\s*/isaac\b(.*)$", re.I | re.S)
-USAGE = ("Use `/isaac SRC DST` with two IP addresses, optionally `time=2026-12-18T20:27:00-06:00`, "
-         "`port=443` and `ack=AGENT:ALARM_ID` (acknowledges only an exact declared-maintenance match). "
-         "Example: `/isaac 192.168.20.7 192.168.5.12 port=1514 ack=attack-stories:story-12`.")
+USAGE = ("Cybersecurity governance & defense. Ask in plain English: `/isaac is this us or related to our maintenance?` "
+         "Or use strict forms: `/isaac SRC DST [time=ISO] [port=N] [ack=AGENT:ALARM_ID]` "
+         "or `/isaac backup DEVICE [run=BACKUP_ID]`.")
 BACKUP_USAGE = "Use `/isaac backup DEVICE [run=BACKUP_ID]`, e.g. `/isaac backup rb5009`."
 DEVICE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 RUNID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 ALARM = re.compile(r"^[A-Za-z0-9_.:|*@/-]{1,120}$")
 MEANING = {0: "Ours", 2: "Not ours", 1: "Can't tell"}
+
+IP_TOKEN_RE = re.compile(r"\b(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{0,4}:[0-9a-fA-F:]{2,38})\b")
+ACTION_FENCE_RE = re.compile(r"\s*```(?:isaac-action|json)\s*(\{.*?\})\s*```\s*$", re.S | re.I)
+ISAAC_APPLY_WORDS = re.compile(r"^(apply|yes|do\s+it|fix\s+it|apply\s+the\s+fix|apply\s+fix)$", re.I)
+ISAAC_CONFIRM_PROMPT = ("Want me to apply this fix, or do you have another idea? ""(Reply `/isaac apply` to run it, or `/isaac <your idea>` to adjust it.)")
+COMPLIANCE_RE = re.compile(r"\b(non[-\s]?compliant|compliance|vulnerab|cve-|patch|harden|drift|remediat|correct|fix)\b", re.I)
+
+CONVERSE_SYSTEM = """You are Isaac, the admin's direct, plain-English homelab cybersecurity governance and defense analyst.
+Your scope is CS governance: alert, attack-story and IP-pair attribution (ours, our maintenance, not ours), declared
+maintenance vs unauthorized change, HCMS backup integrity and tampering, security-file drift governance, detection
+rules, and policy compliance. If the admin asks why a service, job, or host failed and how to fix it (operational
+root-cause analysis or remediation), say that belongs to /ana and give only the governance angle, if any.
+Answer the admin's question using ONLY the grounded context below (attack stories, acks, high/critical findings, change-window rows, recent chat turns, and any IP-pair check).
+Rules:
+- Be concise, technical, and direct (dense prose, no lecturing, no fluff).
+- Give a clear verdict: ours, our maintenance, not ours, or can't tell.
+- Cite exact 10-char hex attack-story ID(s) and concrete evidence (change-window row, hosts, IPs, timing). If a change window or recent activity explains it, say why; if nothing explains it, say so plainly.
+- Never invent a story ID, IP, or change-window entry not in the input.
+- At the very end of your reply, output ONE fenced block in this exact format (it will be stripped before showing the reply):
+```isaac-action
+{"story_ids": ["<10-char hex id>"], "related": true, "reason": "<short ack note>"}
+```
+Set "related": true ONLY when the attack story (or stories) in question is genuinely ours or caused by our declared/recent maintenance. Otherwise set "related": false and "story_ids": []. Never include a story ID that is not present in the context.
+- When the admin asks about a device showing non-compliant, hardening/policy drift, or a potential vulnerability/CVE: explain in plain English what the compliance gap or vulnerability is (grounded in the context and any [web] lookup snippets, or say clearly if no finding exists yet) and how to fix it (or say plainly if no fix/patch is available yet). When concrete executable remediation steps exist, ALSO append a fenced `ana-plan` JSON block after `isaac-action`:
+```ana-plan
+{"summary": "short remediation summary", "steps": [{"host": "<host>", "transport": "allowlist|local|hcms|mikrotik|ssh", "command": "<cmd>", "verify": "<check>", "rollback": "<undo>", "backup_device": "<dev or empty>"}]}
+```
+Use `"steps": []` (or omit `ana-plan`) if no fix is needed or no patch/fix is available yet."""
+
+
+def _is_ip(tok):
+    try:
+        ipaddress.ip_address(tok)
+        return True
+    except ValueError:
+        return False
+
+
+def _looks_like_strict_pair(toks):
+    """True when tokens look like the strict `/isaac SRC DST [...]` form (or a typo of it)."""
+    if not toks:
+        return False
+    if _is_ip(toks[0]):
+        return len(toks) == 2 or (len(toks) >= 2 and _is_ip(toks[1]))
+    return False
 
 
 def parse(rest, agents=None):
@@ -110,15 +158,390 @@ def steps(r, ack_asked):
     return out
 
 
-def command(message, agents_dir, env=None, runner=subprocess.run):
+def _read_stories(agents_dir):
+    """Return dict of story_id -> latest story record from attack-stories/stories.jsonl."""
+    path = os.path.join(agents_dir, "attack-stories", "stories.jsonl")
+    by_id = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                sid = rec.get("id")
+                if sid:
+                    by_id[str(sid)] = rec
+    except OSError:
+        pass
+    return by_id
+
+
+def _read_acks(agents_dir):
+    path = os.path.join(agents_dir, "state", "acks.json")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _read_findings(agents_dir, limit=8):
+    path = os.path.join(agents_dir, "anomaly-engine", "findings.jsonl")
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()[-250:]
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if str(rec.get("severity", "")).lower() in ("high", "critical"):
+                out.append({
+                    "time": rec.get("time") or rec.get("at") or rec.get("ts"),
+                    "severity": rec.get("severity"),
+                    "actor": rec.get("actor") or rec.get("src"),
+                    "dst": rec.get("dst") or rec.get("target"),
+                    "kind": rec.get("kind") or rec.get("rule") or rec.get("title"),
+                    "summary": str(rec.get("summary") or rec.get("detail") or "")[:120],
+                })
+    except OSError:
+        pass
+    return out[-limit:]
+
+
+def _read_change_window(agents_dir, env=None, limit=12):
+    win = (env or {}).get("ISAAC_CHANGE_WINDOW") or os.environ.get("ISAAC_CHANGE_WINDOW") or os.path.join(agents_dir, "state", "change-window.tsv")
+    rows = []
+    try:
+        with open(win, encoding="utf-8", errors="replace", newline="") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                if r.get("start") or r.get("hosts"):
+                    rows.append(f"{r.get('start', '')}..{r.get('end', '')} | {(r.get('hosts') or '')[:50]} | {(r.get('what') or '')[:90]}")
+    except OSError:
+        pass
+    return rows[-limit:]
+
+
+def _extract_ips(text):
+    seen, out = set(), []
+    for tok in IP_TOKEN_RE.findall(text or ""):
+        try:
+            ip = str(ipaddress.ip_address(tok))
+        except ValueError:
+            continue
+        if ip not in seen:
+            seen.add(ip)
+            out.append(ip)
+    return out
+
+
+def _compact_story(st, ack_rec):
+    tl = []
+    for ev in (st.get("timeline") or [])[-2:]:
+        if isinstance(ev, dict):
+            d = {k: ev[k] for k in ("time_cst", "rule", "src", "dst", "detail", "summary") if ev.get(k)}
+            tl.append({k: (v[:100] if isinstance(v, str) else v) for k, v in d.items()})
+        else:
+            tl.append(str(ev)[:100])
+    out = {
+        "id": st.get("id"),
+        "severity": st.get("severity"),
+        "ack": ack_rec.get("status") if ack_rec else "unacked",
+        "span": st.get("span"),
+        "events": st.get("events"),
+        "blocked": st.get("all_blocked"),
+        "entities": (st.get("entities") or [])[:4],
+        "rules": (st.get("rules") or [])[:3],
+    }
+    if ack_rec and ack_rec.get("note"):
+        out["ack_note"] = ack_rec["note"][:80]
+    known = set(str(x) for x in out["rules"])
+    tl = [e for e in tl if not (isinstance(e, dict) and set(e) <= {"rule", "src"} and str(e.get("rule")) in known)]
+    if tl:
+        out["timeline"] = tl
+    return out
+
+
+def _get_executor(agents_dir):
+    for d in (os.path.join(agents_dir, "ana"), os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "ana")):
+        if os.path.isdir(d) and d not in sys.path:
+            sys.path.insert(0, d)
+    import executor  # noqa: E402
+    return executor
+
+
+def _get_weblookup(agents_dir):
+    for d in (os.path.join(agents_dir, "lib"), os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib")):
+        if os.path.isdir(d) and d not in sys.path:
+            sys.path.insert(0, d)
+    try:
+        import weblookup  # noqa: E402
+        return weblookup
+    except ImportError:
+        return None
+
+
+def _read_cs_reports(agents_dir, question, limit=6):
+    import glob
+    q_words = [w.lower() for w in re.findall(r"[A-Za-z0-9._-]{3,}", question or "") if len(w) >= 3]
+    dirs = ("wazuh-triage", "mikrotik-audit", "hcms-linux-audit", "hcms-dc-audit", "hcms-dns-audit")
+    hits = []
+    for d in dirs:
+        paths = sorted(glob.glob(os.path.join(agents_dir, d, "reports", "*.md")), key=os.path.getmtime, reverse=True)[:2]
+        for path in paths:
+            rel = os.path.relpath(path, agents_dir)
+            try:
+                lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for ln in lines:
+                ll = ln.strip()
+                if not ll:
+                    continue
+                low = ll.lower()
+                sc = sum(2 for w in q_words if w in low) + (1 if COMPLIANCE_RE.search(ll) else 0)
+                if sc >= 2:
+                    hits.append((sc, f"[{rel}] {ll[:180]}"))
+    hits.sort(key=lambda x: -x[0])
+    seen, out = set(), []
+    for _, item in hits:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _gather_context(question, history, agents_dir, env, runner):
+    stories_by_id = _read_stories(agents_dir)
+    acks = _read_acks(agents_dir)
+    ordered = sorted(stories_by_id.values(), key=lambda s: str(s.get("updated") or s.get("last") or ""), reverse=True)
+    open_stories, handled_stories = [], []
+    for st in ordered:
+        ak = acks.get(f"attack-stories:{st.get('id')}")
+        compact = _compact_story(st, ak)
+        if ak and ak.get("status") == "handled":
+            handled_stories.append(compact)
+        else:
+            open_stories.append(compact)
+    # Keep up to 8 open stories + 2 most recent handled stories (10 max) so the prompt stays ~2K tokens (0038 fix)
+    selected = open_stories[:8] + handled_stories[:2]
+
+    pair_check = None
+    ips = _extract_ips(question)
+    if len(ips) >= 2:
+        try:
+            p = runner(
+                ["python3", os.path.join(agents_dir, "isaac", "isaac.py"), ips[0], ips[1], "--json", "--context"],
+                capture_output=True, text=True, timeout=45, stdin=subprocess.DEVNULL, env=env,
+            )
+            lines = (p.stdout or "").strip().splitlines()
+            if lines:
+                pair_check = json.loads(lines[-1])
+        except Exception:
+            pair_check = None
+
+    recent_chat = []
+    for u, a in (history or [])[-3:]:
+        recent_chat.append({"user": str(u)[:250], "assistant": str(a)[:350]})
+
+    ctx = {
+        "now": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "attack_stories": selected,
+        "high_critical_findings": _read_findings(agents_dir),
+        "change_window_recent": _read_change_window(agents_dir, env),
+        "recent_chat": recent_chat,
+    }
+    if pair_check is not None:
+        ctx["ip_pair_check"] = pair_check
+    cs_reps = _read_cs_reports(agents_dir, question)
+    if cs_reps:
+        ctx["compliance_and_vuln_reports"] = cs_reps
+    return ctx, set(stories_by_id.keys())
+
+
+def _call_qwen(system, user_prompt, env=None, timeout=120):
+    e = env or os.environ
+    url = (e.get("LOCAL_LLM_URL") or os.environ.get("LOCAL_LLM_URL") or "http://192.168.99.9:8080").rstrip("/")
+    model = e.get("LOCAL_LLM_MODEL") or os.environ.get("LOCAL_LLM_MODEL") or "qwen4-35b-a3b"
+    body = json.dumps({
+        "model": model,
+        "max_tokens": 1024,
+        "temperature": 0.2,
+        "reasoning_effort": "low",
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_prompt},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url + "/v1/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    choice = (data.get("choices") or [{}])[0]
+    text = ((choice.get("message") or {}).get("content") or "").strip()
+    if not text:
+        raise RuntimeError("empty answer from local LLM")
+    return text
+
+
+def _split_action(raw_text):
+    """Extract and strip trailing ```isaac-action ... ``` (or ```json ... ```) JSON block."""
+    m = ACTION_FENCE_RE.search(raw_text or "")
+    if not m:
+        return (raw_text or "").strip(), None
+    clean = (raw_text[: m.start()]).strip()
+    try:
+        action = json.loads(m.group(1))
+        if not isinstance(action, dict):
+            action = None
+    except ValueError:
+        action = None
+    return clean, action
+
+
+def _ack_story(agents_dir, sid, reason):
+    """Record ack via agentlib.ack_set (which also runs on_ack / after_ack.py)."""
+    lib_dir = os.path.join(agents_dir, "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import agentlib  # noqa: E402
+    old = os.environ.get("AGENTS_DIR")
+    os.environ["AGENTS_DIR"] = agents_dir
+    try:
+        existing = agentlib.ack_for("attack-stories", sid)
+        if existing and existing.get("status") == "handled":
+            return "already_handled"
+        agentlib.ack_set("attack-stories", sid, "handled", f"isaac: {reason}" if reason else "isaac: related to our activity", by="isaac")
+        return "acked"
+    finally:
+        if old is None:
+            os.environ.pop("AGENTS_DIR", None)
+        else:
+            os.environ["AGENTS_DIR"] = old
+
+
+def converse(question, history, agents_dir, env=None, runner=subprocess.run, llm_fn=None, actor="supervisor", web_fetch_fn=None):
+    """Conversational /isaac (0038): gather context, ask Qwen4, auto-ack verified related stories."""
+    ctx, valid_ids = _gather_context(question, history, agents_dir, env, runner)
+    ex = _get_executor(agents_dir)
+    wl = _get_weblookup(agents_dir)
+    if wl and wl.should_lookup(question, json.dumps(ctx.get("compliance_and_vuln_reports") or [])):
+        web_blk = wl.lookup(question, max_chars=1500, timeout=9, fetch_fn=web_fetch_fn)
+        if web_blk:
+            ctx["web_lookup"] = web_blk
+    prev = ex.load_pending(agents_dir, f"isaac:{actor}", env=env)
+    prev_ctx = ""
+    if prev:
+        prev_ctx = ("\n<previous_pending_plan>\nOriginal question: " + str(prev.get("question", "")) + "\nPrevious plan summary: " + str(prev.get("summary", "")) + "\nthe admin is following up with an idea; revise the recommendation/plan accordingly.\n</previous_pending_plan>\n")
+    user_prompt = f"Question from the admin: {question.strip()}{prev_ctx}\n\n<context>\n{json.dumps(ctx, separators=(',', ':'), ensure_ascii=False)}\n</context>"
+    call = llm_fn or (lambda s, u: _call_qwen(s, u, env=env))
+    try:
+        raw = call(CONVERSE_SYSTEM, user_prompt)
+    except Exception as e:
+        return (f"Isaac could not reach the local LLM ({type(e).__name__}: {str(e)[:160]}). "
+                "Try again, or use strict `/isaac SRC DST`."), "isaac converse error"
+
+    tmp, plan = ex.extract_plan(raw)
+    reply, action = _split_action(tmp)
+    if plan is None:
+        reply, plan = ex.extract_plan(reply)
+    if not reply:
+        reply = raw.strip()
+
+    acked_ids, already_ids, skipped_ids = [], [], []
+    if isinstance(action, dict) and action.get("related") is True:
+        cand = []
+        if isinstance(action.get("story_ids"), list):
+            cand.extend(str(x).strip() for x in action["story_ids"] if x)
+        if action.get("story_id"):
+            s = str(action["story_id"]).strip()
+            if s and s not in cand:
+                cand.append(s)
+        reason = str(action.get("reason") or "related to our maintenance/activity").strip()[:300]
+        for sid in cand:
+            if sid not in valid_ids:
+                skipped_ids.append(sid)
+                continue
+            try:
+                st = _ack_story(agents_dir, sid, reason)
+                if st == "acked":
+                    acked_ids.append((sid, reason))
+                elif st == "already_handled":
+                    already_ids.append(sid)
+            except Exception as e:
+                reply += f"\n\n_Could not record ack for `attack-stories:{sid}`: {e}_"
+
+    notes = []
+    for sid, reason in acked_ids:
+        notes.append(f"Acknowledged `attack-stories:{sid}` as handled ({reason}).")
+    for sid in already_ids:
+        notes.append(f"`attack-stories:{sid}` was already marked handled.")
+    if notes:
+        reply = reply + "\n\n" + " ".join(notes)
+
+    log_bits = ["isaac converse"]
+    if acked_ids:
+        log_bits.append("acked=" + ",".join(s for s, _ in acked_ids))
+    if skipped_ids:
+        log_bits.append("unverified=" + ",".join(skipped_ids))
+    if isinstance(plan, dict) and isinstance(plan.get("steps"), list) and plan["steps"]:
+        if ex.save_pending(agents_dir, f"isaac:{actor}", plan, question=question, env=env):
+            reply = reply + "\n\n" + ISAAC_CONFIRM_PROMPT
+            log_bits.append("pending=saved")
+    return reply, " ".join(log_bits)
+
+
+def _apply_pending(agents_dir, actor, dry_run, env, runner):
+    ex = _get_executor(agents_dir)
+    key = f"isaac:{actor}"
+    entry = ex.load_pending(agents_dir, key, env=env)
+    if not entry:
+        return "No active pending /isaac fix plan (or it expired after 30 min). Ask `/isaac <question>` first.", "isaac apply none"
+    res = ex.execute_plan(entry["plan"], agents_dir=agents_dir, actor=key, env=env, dry_run=dry_run, runner=runner)
+    if not dry_run:
+        ex.clear_pending(agents_dir, key)
+    body = ex.format_execution_result(res)
+    verdict = ("**Verdict:** " +
+               (f"Dry-run validated {len(res['steps_run'])} step(s); run `/isaac apply` to execute." if dry_run else
+                (f"Applied /isaac fix plan ({res['message']})." if res["ok"] else f"Fix stopped on error ({res['message']}); check rollback steps above.")))
+    return body + "\n\n" + verdict, ("isaac apply ok" if res["ok"] else "isaac apply err")
+
+
+def _cancel_pending(agents_dir, actor):
+    ex = _get_executor(agents_dir)
+    cleared = ex.clear_pending(agents_dir, f"isaac:{actor}")
+    return ("Pending /isaac fix plan cancelled." if cleared else "No active pending /isaac fix plan to cancel."), "isaac cancel"
+
+
+def command(message, agents_dir, env=None, runner=subprocess.run, history=None, llm_fn=None, actor="supervisor", web_fetch_fn=None):
     """None if message isn't /isaac; else (reply, log_line)."""
     m = CMD.match(message or "")
     if not m:
         return None
-    rest = m.group(1).split()
-    if rest and rest[0].lower() == "backup":
+    raw_rest = m.group(1).strip()
+    if not raw_rest:
+        return USAGE, "isaac usage"
+    rest = raw_rest.split()
+    if rest[0].lower() == "backup":
         return backup_command(rest[1:], agents_dir, env, runner)
-    args, err = parse(m.group(1), agent_names(agents_dir))
+    if rest[0].lower() == "cancel" and len(rest) == 1:
+        return _cancel_pending(agents_dir, actor)
+    non_flag = [t for t in rest if t != "--dry-run"]
+    if non_flag and ISAAC_APPLY_WORDS.fullmatch(" ".join(non_flag)):
+        return _apply_pending(agents_dir, actor, "--dry-run" in rest, env, runner)
+    if not _looks_like_strict_pair(rest):
+        return converse(raw_rest, history, agents_dir, env=env, runner=runner, llm_fn=llm_fn, actor=actor, web_fetch_fn=web_fetch_fn)
+    args, err = parse(raw_rest, agent_names(agents_dir))
     if err:
         return err, "isaac usage"
     pdir = os.path.join(agents_dir, "isaac", "proposals")
@@ -175,7 +598,7 @@ def backup_command(toks, agents_dir, env, runner):
 
 
 def assess(r, nxt, agents_dir, env, runner):
-    """Gemma first (llm-report, facts checked); if it can't answer, Grok writes it. Never fatal."""
+    """Local LLM first (llm-report, facts checked); if it can't answer, Grok writes it. Never fatal."""
     prop = ""
     if r.get("proposal"):
         try:
@@ -195,4 +618,4 @@ def assess(r, nxt, agents_dir, env, runner):
         text = open(out, errors="replace").read().strip() if rc == 0 and os.path.exists(out) else ""
     except (subprocess.TimeoutExpired, OSError):
         text = ""
-    return text or "_No model assessment this time (Gemma and Grok both failed or timed out); the steps above come from code._"
+    return text or "_No model assessment this time (Local LLM and Grok both failed or timed out); the steps above come from code._"

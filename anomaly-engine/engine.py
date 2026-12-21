@@ -685,6 +685,22 @@ def beacon_track(key, ts, sport, byt):
                        {"src": sa, "dst": da, "dport": int(dp), "proto": pr, "interval_s": round(mean),
                         "interval_cv": round(cv, 3), "bytes_cv": round(bcv, 3), "conns": len(starts)})
 
+
+def dmz_bytes_spike(count, mean, sd):
+    """dmz_bytes_out z-score spike, only on a meaningful volume (2026-12-20).
+
+    KB-level hours on quiet hosts (e.g. 7 KB against a ~1 KB baseline, story d2f0f971a2) are z > 4 but
+    not exfiltration. Require an absolute hourly floor, an absolute rise over the baseline, and a
+    minimum effective sd so a near-zero baseline cannot turn small packets into a huge z.
+    Returns (fires, z, sd_eff)."""
+    if count < TH.get("dmz_bytes_out_min_bytes", 25000000):
+        return False, 0.0, sd
+    if count - mean < TH.get("dmz_bytes_out_min_delta_bytes", 25000000):
+        return False, 0.0, sd
+    sd_eff = max(sd, TH.get("dmz_bytes_out_sd_floor_bytes", 1000000))
+    z = (count - mean) / sd_eff
+    return z >= TH.get("dmz_bytes_out_zscore", TH["zscore"]), z, sd_eff
+
 # ---------------------------------------------------------------- hourly baselines
 
 FIXED_CEILING = {"backup_upload": "backup upload", "apt_upstream": "apt cache download"}
@@ -707,7 +723,10 @@ def roll_hours():
         if ACTIVE and n >= TH["zscore_min_samples"] and count >= TH["volume_min_count"]:
             sd = math.sqrt(m2 / (n - 1)) if n > 1 else 0
             z = (count - mean) / sd if sd > 0 else (float("inf") if count > mean * 3 else 0)
-            if z >= TH["zscore"]:
+            fired = z >= TH["zscore"]
+            if metric == "dmz_bytes_out":
+                fired, z, sd = dmz_bytes_spike(count, mean, sd)
+            if fired:
                 det = "dmz_bytes_out_spike" if metric == "dmz_bytes_out" else "volume_spike"
                 emit(det, entity, f"{metric} for {entity} was {count:.0f} in the {hod:02d}:00 hour; baseline {mean:.0f} +/- {sd:.0f} (z {z:.1f})",
                      {"metric": metric, "entity": entity, "hour_of_day": hod, "count": count, "mean": round(mean, 1),

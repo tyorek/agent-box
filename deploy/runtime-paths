@@ -26,3 +26,5 @@ osint-audit/last-raw.txt
 osint-audit/last-error.txt
 build/
 isaac/proposals/
+ana/actions.jsonl
+ana/pending_plans.json

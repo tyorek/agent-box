@@ -12,7 +12,8 @@ The input is ONE attacker story: ATT&CK-tagged Wazuh alerts and anomaly-engine f
 - `all_blocked: true` means every event shows a refused or dropped attempt.
 
 ## Report
-1. First line: `Nothing actionable`, or `Needs attention: ` and one short reason.
-2. Then, under 120 words: **What happened** (short timeline), **Attack or admin?** (judgement and evidence; what would tell them apart), **Next step** (one or two checks).
+Explanation first, verdict last (the admin, 2026-12-20); this overrides "verdict first" in the shared rules.
+1. First, under 120 words: **What happened** (short timeline), **Attack or admin?** (judgement and evidence; what would tell them apart), **Next step** (one or two checks).
+2. Last line, always, the verdict: exactly `Nothing actionable`, or `Needs attention: ` and one short reason. Nothing after it.
 - Do not repeat the id, severity, tactic list or counts; the script prints them.
 - Mention only IPs, hosts, users, rule numbers, techniques and times that appear in this story's input; for times use the `time_cst` values. Your text is checked against the input and withheld if it states anything else.

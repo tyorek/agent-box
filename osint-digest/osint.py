@@ -139,7 +139,7 @@ def collect():
 
 
 def embed(texts):
-    url = CFG["LOCAL_LLM_URL"].rstrip("/") + "/api/embed"
+    url = CFG.get("LOCAL_EMBED_URL", "http://192.168.99.9:11434").rstrip("/") + "/api/embed"
     vecs = []
     for k in range(0, len(texts), 32):
         body = json.dumps({"model": "nomic-embed-text", "input": texts[k:k + 32]}).encode()
@@ -158,22 +158,21 @@ class OnCPU(Exception):
 
 
 def gpu_check(where):
-    """Fail the run at once when ollama reports a loaded model that is not fully in VRAM.
+    """Fail the run at once when llama-server /health is not ready (status != ok).
 
-    /api/ps lists loaded models with size and size_vram; size_vram < size means CPU offload, which is
-    what happened when the RTX 5070 fell off the bus on 2026-12-02 (0.19 tokens/s, four hours of
-    timeouts). A model that is not loaded yet, or an unreachable /api/ps, is not judged here: the next
-    call fails or loads normally."""
+    Qwen4-35B-A3B intentionally offloads MoE layers to CPU (--n-cpu-moe), so Ollama's old 98%-VRAM
+    /api/ps gate no longer applies. Check llama-server's /health endpoint instead: an HTTP error
+    (e.g. 503 loading) or non-ok status stops the run; an unreachable host falls through to the next call."""
     try:
-        with urllib.request.urlopen(CFG["LOCAL_LLM_URL"].rstrip("/") + "/api/ps", timeout=10) as r:
-            models = json.load(r).get("models") or []
+        with urllib.request.urlopen(CFG["LOCAL_LLM_URL"].rstrip("/") + "/health", timeout=10) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise OnCPU(f"llama-server /health HTTP {e.code} ({where})")
     except Exception:  # noqa: BLE001
         return
-    for m in models:
-        size, vram = int(m.get("size") or 0), int(m.get("size_vram") or 0)
-        if size and vram < size * 0.98:
-            pct = 100 * vram // size
-            raise OnCPU(f"{m.get('name')} is {pct}% in VRAM ({where}); the GPU is probably off the bus")
+    status = data.get("status")
+    if status != "ok":
+        raise OnCPU(f"llama-server /health status={status!r} ({where})")
 
 
 def dot(a, b):

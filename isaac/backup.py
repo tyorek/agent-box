@@ -288,7 +288,105 @@ def _decide(r, pending, view, backup, who, bl):
                         f"{'override, ' if flagged else ''}by code through supervisor/baselines.py).")
 
 
-def scan_and_approve(device, backup, who, bl=None, run=subprocess.run, now=None):
+
+NARRATIVE_SYSTEM = """You are Isaac, the admin's plain-English homelab cybersecurity governance analyst.
+Frame the readout around governance: backup integrity and tampering, whether the change is explained by declared
+maintenance or is unauthorized, and security-file drift. Why a backup job or service failed and how to fix it is /ana's job.
+Given deterministic backup scan data (device, version, integrity check, changed files with sample diff lines, attribution reasons, and baseline approval outcome), write a concise 2 to 4 sentence conversational readout.
+Rules:
+- Say plainly what you noticed inside the backup and what it looks like (for example: "Noticed X changed in Y... looks like Z because ...").
+- Do NOT open with a binary GOOD / NOT GOOD / YES / NO label, do NOT use markdown headers or bullet lists, and do NOT invent any file, line, or reason not present in the input.
+- If a change-window row, audit event, or agent run explains the change, mention it naturally; if nothing explains it, say so plainly.
+- Mention the integrity state if anything failed, and end with what happened to the baseline approval if an approval outcome is present."""
+
+
+def _fallback_narrative(r, view):
+    """Deterministic plain-English readout when the local LLM is unavailable or disabled."""
+    dev = r.get("device") or "device"
+    iv = r.get("integrity") or {}
+    parts = []
+    if "unavailable" in iv:
+        parts.append(f"Could not verify the stored backup for {dev} ({iv['unavailable']}).")
+    elif not intact(iv):
+        parts.append(f"The stored backup for {dev} failed its integrity check ({', '.join(iv.get('notes') or ['corrupt or incomplete'])}).")
+    else:
+        parts.append(f"The stored backup for {dev} is intact.")
+    if view is None:
+        if r.get("button"):
+            parts.append("HCMS triage details for the diff could not be read.")
+    else:
+        sec = view.get("security") or []
+        oth = view.get("other") or []
+        if sec:
+            names = ", ".join(f["path"] for f in sec[:4])
+            more = f" (+{view.get('security_total', len(sec)) - len(sec[:4])} more)" if view.get("security_total", len(sec)) > 4 else ""
+            parts.append(f"Noticed security-relevant changes in {names}{more}.")
+        elif oth:
+            names = ", ".join(f["path"] for f in oth[:4])
+            parts.append(f"Noticed routine config changes in {names} with no security-relevant edits flagged.")
+        else:
+            parts.append("No config changes were flagged against the baseline.")
+    reasons = r.get("reasons") or []
+    if reasons:
+        parts.append("Matches " + "; ".join(reasons[:2]) + ".")
+    elif view is not None and (view.get("security") or view.get("other")):
+        parts.append("No change-window entry, audit event, or agent run explains the change yet.")
+    ap = r.get("approval") or {}
+    if ap.get("text"):
+        parts.append(ap["text"].rstrip(".") + ".")
+    return " ".join(parts)
+
+
+def _call_qwen_narrative(payload, timeout=60):
+    import urllib.request
+    url = (os.environ.get("LOCAL_LLM_URL") or "http://192.168.99.9:8080").rstrip("/")
+    model = os.environ.get("LOCAL_LLM_MODEL") or "qwen4-35b-a3b"
+    body = json.dumps({
+        "model": model,
+        "max_tokens": 450,
+        "temperature": 0.2,
+        "reasoning_effort": "low",
+        "messages": [
+            {"role": "system", "content": NARRATIVE_SYSTEM},
+            {"role": "user", "content": json.dumps(payload, separators=(',', ':'))},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url + "/v1/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    choice = (data.get("choices") or [{}])[0]
+    text = ((choice.get("message") or {}).get("content") or "").strip()
+    if not text:
+        raise RuntimeError("empty narrative")
+    return " ".join(text.splitlines()).strip()
+
+
+def narrate(r, view, history=None, llm_fn=None):
+    """Plain-English 2-4 sentence backup readout via Qwen4; falls back cleanly if unreachable."""
+    if llm_fn is None and os.environ.get("ISAAC_NO_LLM") == "1":
+        return _fallback_narrative(r, view)
+    iv = r.get("integrity") or {}
+    payload = {
+        "device": r.get("device"),
+        "backup_id": r.get("backup_id"),
+        "time": r.get("time"),
+        "integrity": {k: iv[k] for k in ("ok", "hash_ok", "archive_readable", "files_expected", "files_found", "missing", "unexpected", "notes", "unavailable") if k in iv},
+        "triage": view,
+        "reasons": r.get("reasons") or [],
+        "version_verdict": r.get("version_verdict"),
+        "approval": r.get("approval"),
+    }
+    try:
+        text = (llm_fn(NARRATIVE_SYSTEM, json.dumps(payload, separators=(',', ':'))) if llm_fn else _call_qwen_narrative(payload))
+        return text.strip() if text and text.strip() else _fallback_narrative(r, view)
+    except Exception:
+        return _fallback_narrative(r, view)
+
+
+def scan_and_approve(device, backup, who, bl=None, run=subprocess.run, now=None, llm_fn=None):
     """The button: scan, then approve when intact. Always returns a report; never raises."""
     bl = bl or baselines_client()
     pending, view, err = None, None, None
@@ -328,6 +426,7 @@ def scan_and_approve(device, backup, who, bl=None, run=subprocess.run, now=None)
     r["approval"] = {"status": status, "approved": status == "approved", "text": text, "by": who,
                      "triage_hash": view["hash"] if view else "", "override": bool(view and view["verdict"] != "agent_approvable")}
     r["summary"] = [r["version_verdict"]] + _summary(r, view) + [text]
+    r["narrative"] = narrate(r, view, history, llm_fn=llm_fn)
     if status == "approved":
         try:
             bl.publish_done({r["device"]: ("approved", "approved by the admin with the HCMS /isaac button")})
@@ -352,7 +451,11 @@ def main(argv=None):
     if a.approve and not (a.by and WHO.match(a.by) and a.backup):
         print(json.dumps({"error": "--approve needs --backup ID and --by USER"}))
         return 3
-    r = scan_and_approve(a.device, a.backup, a.by) if a.approve else judge(a.device, a.backup)
+    if a.approve:
+        r = scan_and_approve(a.device, a.backup, a.by)
+    else:
+        r = judge(a.device, a.backup)
+        r["narrative"] = narrate(r, None, None)
     if a.json:
         print(json.dumps(r))
     else:

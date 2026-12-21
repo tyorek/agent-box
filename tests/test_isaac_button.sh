@@ -54,7 +54,7 @@ PY
 KUMA_PID=$!; for _ in $(seq 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 mkdir -p "$T/home"; echo override-tok > "$T/home/token"
 echo "HCMS_URL=http://127.0.0.1:$(cat "$T/port")" > "$AGENT_ENV"
-printf 'start\tend\twho\thosts\twhat\tref\n2026-12-19 05:50\t2026-12-19 06:301labadmin2expl\tchanged the shadow file on purpose\tcw 1\n' > "$T/cw.tsv"
+printf 'start\tend\twho\thosts\twhat\tref\n2026-12-19 05:50\t2026-12-19 06:30\tlabadmin\texpl\tchanged the shadow file on purpose\tcw 1\n' > "$T/cw.tsv"
 echo "{\"agents\": {}}" > "$T/agents.json"
 python3 -c "import json,sys;c=json.load(open(sys.argv[1]));c['hcms_ssh']['host']='ct120.test';json.dump(c,open(sys.argv[2],'w'))" "$AGENTS_DIR/isaac/config.json" "$T/icfg.json"
 cat > "$T/t.py" <<'PY'
@@ -62,7 +62,7 @@ import sys, json, os
 A, T = sys.argv[1], os.environ["T"]
 sys.path.insert(0, A + "/isaac")
 os.environ.update(ISAAC_CHANGE_WINDOW=T + "/cw.tsv", ISAAC_AGENTS=T + "/agents.json", ISAAC_CONFIG=T + "/icfg.json", HCMS_OVERRIDE_TOKEN_FILE=T + "/home/token",
-                  ISAAC_BUTTON_LOG=T + "/approvals.jsonl", ISAAC_BUTTON_TEXT_LOG=T + "/button.log")
+                  ISAAC_BUTTON_LOG=T + "/approvals.jsonl", ISAAC_BUTTON_TEXT_LOG=T + "/button.log", ISAAC_NO_LLM="1")
 import backup as b
 class R:
     def __init__(s, rc, out): s.returncode = rc; s.stdout = out; s.stderr = ""
@@ -94,6 +94,9 @@ check("the report says what the security change was and that no reason is record
 check("the approval reason names the button, the hash and the missing reason", "isaac button: labadmin" in p[0] and "no reason recorded" in p[0] and "hash h-dc01" in p[0])
 check("the token is never in the report or the log", "override-tok" not in json.dumps(r) and "override-tok" not in open(T + "/approvals.jsonl").read())
 check("the report is logged with the hash", json.loads(open(T + "/approvals.jsonl").readline())["approval"]["triage_hash"] == "h-dc01")
+check("the report includes a plain-English narrative fallback", isinstance(r.get("narrative"), str) and "etc/shadow" in r["narrative"])
+r_llm, _ = go("pve"); r_llm = b.scan_and_approve("pve", "b-pve", "labadmin", b.baselines_client(), run=runner("pve"), llm_fn=lambda s, u: "Noticed etc/motd changed; looks routine.")
+check("narrate uses llm_fn output when provided", r_llm.get("narrative") == "Noticed etc/motd changed; looks routine.")
 check("the approvals tile is updated", bl.published == [{"dc01": ("approved", "approved by the admin with the HCMS /isaac button")}])
 r, _ = go("expl")
 check("a change-window row explains it and the report says so", r["approval"]["approved"] and r["verdict"] == "Ours"

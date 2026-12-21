@@ -5,7 +5,7 @@ I="$AGENTS_DIR/isaac/isaac.py"
 cp "$ROOT/anomaly-engine/config.json" "$T/eng.json"
 export ISAAC_ENGINE_CONFIG="$T/eng.json" ISAAC_AGENTS="$AGENTS_DIR/agents.json" ISAAC_CONFIG="$AGENTS_DIR/isaac/config.json"
 export ISAAC_FINDINGS="$T/findings.jsonl" ISAAC_CHANGE_WINDOW="$T/cw.tsv"
-printf 'start\tend\twho\thosts\twhat\tref\n2026-12-19 05:00\t2026-12-19 06:00\tclaude\tCT 120 hcms\tdeploy\tx 1\n2026-12-19 05:00\t2026-12-19 06:001labadmin2nextcloud VM 108\tupdate\tx 2\n2026-12-19 05:00\t2026-12-19 06:001labadmin2admin phone\tlogin\tx 3\n' > "$T/cw.tsv"
+printf 'start\tend\twho\thosts\twhat\tref\n2026-12-19 05:00\t2026-12-19 06:00\tclaude\tCT 120 hcms\tdeploy\tx 1\n2026-12-19 05:00\t2026-12-19 06:00\tlabadmin\tnextcloud VM 108\tupdate\tx 2\n2026-12-19 05:00\t2026-12-19 06:00\tlabadmin\tadmin phone\tlogin\tx 3\n' > "$T/cw.tsv"
 cat > "$T/findings.jsonl" <<'J'
 {"anomaly_engine":{"detector":"fanout","severity":"high","attack":"T1046","entity":"9.9.9.10","summary":"scan","evidence":{"src":"9.9.9.10","dst":"10.20.0.2"},"event_time":"2026-12-19T10:30:00-06:00","mode":"active"}}
 {"anomaly_engine":{"detector":"fanout","severity":"high","attack":"T1046","entity":"128.199.182.55","summary":"scan","evidence":{"src":"128.199.182.55","dst":"10.20.0.7"},"event_time":"2026-12-19T10:30:00-06:00","mode":"active"}}

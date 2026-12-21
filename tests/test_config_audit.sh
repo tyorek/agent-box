@@ -24,11 +24,11 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/xai/chat/completions":
             log("grok.log", body.replace("\n", " "))
             return self.reply(200, {"choices": [{"message": {"content": "bunode1 needs you (grok)"}}]})
-        if self.path == "/llm/v1/messages":
+        if self.path == "/llm/v1/chat/completions":
             log("local.log", body.replace("\n", " "))
             if os.path.exists(os.path.join(T, "localdown")):
-                return self.reply(200, {"content": [], "stop_reason": "max_tokens"})
-            return self.reply(200, {"content": [{"type": "text", "text": "bunode1 needs you"}]})
+                return self.reply(200, {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+            return self.reply(200, {"choices": [{"message": {"content": "bunode1 needs you"}, "finish_reason": "stop"}]})
         log("hcms.log", "POST " + self.path); self.reply(403, {})
     def log_message(self, *a): pass
 s = socketserver.TCPServer(("127.0.0.1", 0), H)

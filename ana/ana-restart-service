@@ -1,0 +1,20 @@
+#!/bin/bash
+# /usr/local/sbin/ana-restart-service -- narrow root wrapper for /ana restart-service (lab-automation-plan 0008, 0039).
+# Permits ONLY the 3 reversible CT 107 services. Invoked by agent via /etc/sudoers.d/ana-restart.
+set -euo pipefail
+if [ "$#" -ne 1 ]; then
+    echo "refused: expected exactly one service name" >&2
+    exit 2
+fi
+case "$1" in
+    wazuh-agent.service|cron.service)
+        exec /bin/systemctl restart "$1"
+        ;;
+    supervisor-chat.service)
+        exec /bin/systemctl restart --no-block supervisor-chat.service
+        ;;
+    *)
+        echo "refused: '$1' is not in the /ana service allowlist" >&2
+        exit 2
+        ;;
+esac

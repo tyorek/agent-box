@@ -33,8 +33,9 @@ Settings, from the environment or /home/agent/.config/agent.env (only these
 keys are read from that file):
   LLM_MODE                  auto (default) | local (never call Grok) |
                             grok (skip the local model). claude is rejected: Claude was removed.
-  LOCAL_LLM_URL             default http://192.168.99.9:11434
-  LOCAL_LLM_MODEL           default gemma4:12b-it-qat
+  LOCAL_LLM_URL             default http://192.168.99.9:8080
+  LOCAL_LLM_MODEL           default qwen4-35b-a3b
+  LOCAL_EMBED_URL           default http://192.168.99.9:11434
   LOCAL_LLM_TIMEOUT         seconds per request, default 300
   LOCAL_LLM_MAX_INPUT_CHARS default 60000 (roughly what fits a 32K context
                             next to AGENTS.md and the answer)
@@ -61,12 +62,13 @@ import agentlib  # noqa: E402
 import factcheck  # noqa: E402
 
 AGENT_ENV = agentlib.AGENT_ENV
-KEYS = ("LLM_MODE", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_TIMEOUT",
+KEYS = ("LLM_MODE", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL", "LOCAL_EMBED_URL", "LOCAL_LLM_TIMEOUT",
         "LOCAL_LLM_MAX_INPUT_CHARS", "XAI_API_KEY", "XAI_MODEL", "XAI_URL")
 DEFAULTS = {
     "LLM_MODE": "auto",
-    "LOCAL_LLM_URL": "http://192.168.99.9:11434",
-    "LOCAL_LLM_MODEL": "gemma4:12b-it-qat",
+    "LOCAL_LLM_URL": "http://192.168.99.9:8080",
+    "LOCAL_LLM_MODEL": "qwen4-35b-a3b",
+    "LOCAL_EMBED_URL": "http://192.168.99.9:11434",
     "LOCAL_LLM_TIMEOUT": "300",
     "LOCAL_LLM_MAX_INPUT_CHARS": "60000",
     "XAI_API_KEY": "",
@@ -79,7 +81,8 @@ LOCAL_RULES = """
 ## How this run works
 You have no tools. The whole input is in the user message between <input> and </input>. Reply with
 only the report in Markdown, saved verbatim: no preamble, no closing remarks, no code fence around it.
-The verdict line comes first (after the title, if one is asked for).
+The verdict line comes first (after the title, if one is asked for), unless the agent's own
+instructions say to put it last; then it is the last line.
 """
 
 
@@ -99,30 +102,43 @@ def call_local(cfg, system, user, think=0):
         "model": cfg["LOCAL_LLM_MODEL"],
         "max_tokens": 2048 + think,
         "temperature": 0.2,
-        "thinking": ({"type": "enabled", "budget_tokens": think} if think
-                     else {"type": "disabled"}),
-        "system": system,
-        "messages": [{"role": "user", "content": user}],
+        "reasoning_effort": ("high" if think else "low"),  # Qwen4 chat template accepts low, high, xhigh (not medium)
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
     }).encode()
     req = urllib.request.Request(
-        cfg["LOCAL_LLM_URL"].rstrip("/") + "/v1/messages", data=body, method="POST",
-        headers={"Content-Type": "application/json", "x-api-key": "ollama",
-                 "anthropic-version": "2023-06-01"})
+        cfg["LOCAL_LLM_URL"].rstrip("/") + "/v1/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json"})
     last = None
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(req, timeout=float(cfg["LOCAL_LLM_TIMEOUT"])) as r:
                 data = json.load(r)
-            text = "".join(b.get("text", "") for b in data.get("content", [])
-                           if b.get("type") == "text").strip()
-            if data.get("stop_reason") == "max_tokens":
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            text = (msg.get("content") or "").strip()
+            if choice.get("finish_reason") == "length":
                 raise RuntimeError("answer cut off at max_tokens")
             if not text:
                 raise RuntimeError("empty answer")
-            return text, data.get("usage", {})
+            u = data.get("usage") or {}
+            usage = {
+                "input_tokens": u.get("prompt_tokens", u.get("input_tokens", 0)),
+                "output_tokens": u.get("completion_tokens", u.get("output_tokens", 0)),
+            }
+            return text, usage
         except (urllib.error.URLError, TimeoutError, OSError, ValueError,
                 RuntimeError) as e:
             last = e
+            if isinstance(e, urllib.error.HTTPError):  # keep the server's reason so failures are self-diagnosing
+                try:
+                    detail = " ".join(e.read(2000).decode("utf-8", "replace").split())[:300]
+                except Exception:
+                    detail = ""
+                if detail:
+                    last = f"HTTP Error {e.code}: {e.reason}: {detail}"
             if attempt == 1 and not isinstance(e, RuntimeError):
                 time.sleep(10)
                 continue
@@ -135,14 +151,43 @@ def clean(text):
     return (m.group(1) if m else text).strip() + "\n"
 
 
-def verdict_line(text):
+VERDICT_RE = re.compile(r"^(nothing actionable\b|needs attention\b)", re.I)
+
+
+def _norm_verdict(s):
+    s = re.sub(r"^[-*+]\s+", "", s.strip())
+    s = re.sub(r"[*_>`]", "", s).strip()
+    return re.sub(r"^verdict\s*:\s*", "", s, flags=re.I).strip()
+
+
+def _content_lines(text):
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or set(s) <= set("-=*_ "):
+            continue
+        out.append(s)
+    return out
+
+
+def verdict_line(text, last_ok=False):
+    """The report's verdict: the first line that isn't a heading, normalized as before. With last_ok (--verdict-last,
+    attack-stories puts the explanation first), if that line isn't a verdict but the last line is
+    (Nothing actionable / Needs attention: ...), the last line."""
     for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith("#") or set(s) <= set("-=*_ "):
             continue
         s = re.sub(r"[*_>`]", "", s).strip()
-        return re.sub(r"^verdict\s*:\s*", "", s, flags=re.I)
-    return ""
+        first = re.sub(r"^verdict\s*:\s*", "", s, flags=re.I)
+        break
+    else:
+        return ""
+    if last_ok and not VERDICT_RE.match(first):
+        lines = _content_lines(text)
+        if len(lines) > 1 and VERDICT_RE.match(_norm_verdict(lines[-1])):
+            return _norm_verdict(lines[-1])
+    return first
 
 
 def is_ok(verdict, phrases):
@@ -249,6 +294,8 @@ def main():
     ap.add_argument("--think", type=int, default=0,
                     help="thinking-token budget for the local model (0 = off, the default)")
     ap.add_argument("--max-turns", type=int, default=6)
+    ap.add_argument("--verdict-last", action="store_true",
+                    help="the agent's instructions put the verdict on the last line (attack-stories); a verdict-first report still works")
     ap.add_argument("--check-facts", action="store_true",
                     help="reject a local draft that states facts not in the input (lib/factcheck.py)")
     args = ap.parse_args()
@@ -336,7 +383,7 @@ def main():
     secs = time.monotonic() - t0
     stats = (f"{usage.get('input_tokens', '?')} in / {usage.get('output_tokens', '?')} "
              f"out tokens, {secs:.0f} s" + (", fact-checked" if args.check_facts else ""))
-    verdict = verdict_line(text)
+    verdict = verdict_line(text, args.verdict_last)
 
     if not args.ok_verdict or is_ok(verdict, args.ok_verdict):
         write(args.report, text, f"Written by {cfg['LOCAL_LLM_MODEL']} (local, {stats})")

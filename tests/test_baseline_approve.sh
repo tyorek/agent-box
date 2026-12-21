@@ -97,7 +97,7 @@ check("a mistyped name is answered by code", "no pending baseline named dco1" in
 calls = []
 def tool_model(*a, **k):
     calls.append(1)
-    return {"content": [{"type": "tool_use", "id": "1", "name": "show_baseline", "input": {"device": "dc01"}}]}
+    return {"choices": [{"message": {"content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "show_baseline", "arguments": json.dumps({"device": "dc01"})}}]}, "finish_reason": "tool_calls"}]}
 s.local_call = tool_model
 r = say("tell me about dc01", "e" * 8)
 check("a shown baseline is code's text only, with no second model call", r.startswith("~~~~") and len(calls) == 1)

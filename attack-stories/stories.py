@@ -551,15 +551,24 @@ def parse_part(text):
         body, footer = text.rsplit("\n---\n", 1)
         footer = footer.strip().strip("_").strip()
     lines = body.strip().splitlines()
-    verdict, rest = "", []
-    for i, line in enumerate(lines):
-        t = line.strip()
-        if not t or t.startswith("#") or set(t) <= set("-=*_ "):
-            continue
-        verdict = re.sub(r"^verdict\s*:\s*", "", re.sub(r"[*_>`]", "", t).strip(), flags=re.I)
-        rest = lines[i + 1:]
-        break
-    return verdict, "\n".join(rest).strip(), footer
+    idx = [i for i, line in enumerate(lines)
+           if line.strip() and not line.strip().startswith("#") and not set(line.strip()) <= set("-=*_ ")]
+    if not idx:
+        return "", "", footer
+
+    def norm(i):
+        t = re.sub(r"^[-*+]\s+", "", lines[i].strip())
+        return re.sub(r"^verdict\s*:\s*", "", re.sub(r"[*_>`]", "", t).strip(), flags=re.I).strip()
+
+    # Verdict first (older reports, Grok escalation) or last (explanation first, the admin 2026-12-20).
+    pick = idx[0]
+    if len(idx) > 1 and not VERDICT_RE.match(norm(idx[0])) and VERDICT_RE.match(norm(idx[-1])):
+        pick = idx[-1]
+    rest = lines[:pick] + lines[pick + 1:]
+    return norm(pick), "\n".join(rest).strip(), footer
+
+
+VERDICT_RE = re.compile(r"^(nothing actionable\b|needs attention\b)", re.I)
 
 
 def needs_attention(verdict):
@@ -586,7 +595,7 @@ def assemble(now, judged, unjudged=(), blocked=()):
         if verdict is None:
             parts.append(WITHHELD)
         else:
-            parts += [f"**Verdict:** {verdict}", "", body or "_(no detail)_"]
+            parts += [body or "_(no detail)_", "", f"**Verdict:** {verdict}"]   # explanation first, verdict last
         if footer:
             parts += ["", f"_{footer}_"]
     for s in unjudged:
@@ -611,7 +620,8 @@ def judge(s, now, parts_dir):
     if SEV_RANK[s["severity"]] < SEV_RANK["high"]:
         run_env["LLM_MODE"] = "local"        # P12: Grok only for high and critical stories
     cmd = [CFG["llm_report"], "--input", ev_p, "--report", part, "--check-facts",
-           "--task", "Judge this one attacker story per AGENTS.md.", "--ok-verdict", "Nothing actionable"]
+           "--task", "Judge this one attacker story per AGENTS.md.", "--ok-verdict", "Nothing actionable",
+           "--verdict-last"]
     if CFG.get("llm_think"):
         cmd += ["--think", str(CFG["llm_think"])]
     try:

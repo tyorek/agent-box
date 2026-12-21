@@ -65,18 +65,18 @@ expect "the Grok auditor cannot run shell or change files" "grep -q -- '--deny B
 expect "a passed audit is labelled as Grok's" "grep -q 'Audited by Grok' '$D/reports/$TODAY.md'"
 expect "supervisor may start osint-digest" "python3 '$AGENTS_DIR/bin/agents' runnable | grep -qx osint-digest"
 
-# osint-digest 0008: a model that is not fully in VRAM stops the run with exit 3
+# osint-digest: llama-server /health check passes on ok, stops on 503 or non-ok status
 cat > "$T/ps.py" <<'PY'
-import http.server, json, sys, threading
+import http.server, json, sys
 mode = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        m = {"gpu": [{"name": "gemma", "size": 1000, "size_vram": 1000}], "cpu": [{"name": "gemma", "size": 1000, "size_vram": 300}], "none": []}[mode]
-        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({"models": m}).encode())
+        code, body = {"ok": (200, {"status": "ok"}), "loading": (503, {"status": "loading model"}), "err": (200, {"status": "error"})}[mode]
+        self.send_response(code); self.end_headers(); self.wfile.write(json.dumps(body).encode())
     def log_message(self, *a): pass
 s = http.server.HTTPServer(("127.0.0.1", 0), H); print(s.server_port, flush=True); s.serve_forever()
 PY
-for mode in gpu cpu none; do
+for mode in ok loading err; do
     python3 "$T/ps.py" $mode > "$T/ps.$mode" & PIDS="${PIDS:-} $!"
 done
 sleep 1
@@ -84,10 +84,10 @@ chk() { LOCAL_LLM_URL="http://127.0.0.1:$(head -1 "$T/ps.$1")" python3 - "$ROOT/
 import os, sys; sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[1])
 import osint; osint.CFG["LOCAL_LLM_URL"] = os.environ["LOCAL_LLM_URL"]
 try: osint.gpu_check("test"); print("ok")
-except osint.OnCPU as e: print("cpu", e)
+except osint.OnCPU as e: print("unhealthy", e)
 PY
 }
-expect "0008: model fully in VRAM passes" "[ \"\$(chk gpu)\" = ok ]"
-expect "0008: model 30% in VRAM stops the run" "chk cpu | grep -q '^cpu gemma is 30% in VRAM'"
-expect "0008: nothing loaded yet passes" "[ \"\$(chk none)\" = ok ]"
+expect "health: status ok passes" "[ \"\$(chk ok)\" = ok ]"
+expect "health: HTTP 503 stops the run" "chk loading | grep -q '^unhealthy llama-server /health HTTP 503'"
+expect "health: non-ok status stops the run" "chk err | grep -q '^unhealthy llama-server /health status='"
 kill $PIDS 2>/dev/null

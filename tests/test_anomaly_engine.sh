@@ -9,10 +9,11 @@ r["frag_syslog"] = E.allow_match("10.20.0.9", "192.168.99.11", 0, "UDP", 0)     
 r["frag_other_dst"] = E.allow_match("10.20.0.9", "192.168.99.12", 0, "UDP", 0)        # no rule for that pair
 r["port0_with_sport"] = E.allow_match("10.20.0.9", "192.168.99.11", 0, "UDP", 5000)   # not a fragment
 r["npm_hcms"] = E.allow_match("10.20.0.2", "192.168.99.12", 8741, "TCP", 43520)        # rule 1037
-r["npm_secnode"] = E.allow_match("10.20.0.2", "192.168.15.10", 9090, "TCP", 40000)     # no rule for NPM (caddy only)
-r["caddy_wazuh"] = E.allow_match("10.20.0.7", "192.168.5.12", 1514, "TCP", 50000)     # rule 1052
-r["caddy_enrol"] = E.allow_match("10.20.0.7", "192.168.5.12", 1515, "TCP", 50000)
-r["caddy_siem_web"] = E.allow_match("10.20.0.7", "192.168.5.12", 443, "TCP", 50000)
+r["npm_secnode"] = E.allow_match("10.20.0.2", "192.168.15.10", 9090, "TCP", 40000)     # no allow-list rule for NPM -> secnodetls 9090
+# 2026-12-20: Caddy (10.20.0.7) retired; its fw-edge rule 1052 is gone, the DMZ bauth agents still use 1050.
+r["retired_caddy_wazuh"] = E.allow_match("10.20.0.7", "192.168.5.12", 1514, "TCP", 50000)
+r["retired_caddy_enrol"] = E.allow_match("10.20.0.7", "192.168.5.12", 1515, "TCP", 50000)
+r["bauth_wazuh"] = E.allow_match("10.20.0.9", "192.168.5.12", 1514, "TCP", 50000)        # rule 1050
 syn = (1.0, "10.20.0.2", "192.168.15.10", 40000, 9090, "TCP", "......S.", 1, 60)
 est = (1.0, "10.20.0.2", "192.168.99.12", 43520, 8741, "TCP", "...AP.SF", 9, 900)
 back = (1.1, "192.168.99.12", "10.20.0.2", 8741, 43520, "TCP", "...AP.SF", 7, 700)
@@ -29,9 +30,9 @@ expect "fragments to a pair with no rule are not" "[ \"\$(j frag_other_dst)\" = 
 expect "port 0 with a source port is not a fragment" "[ \"\$(j port0_with_sport)\" = False ]"
 expect "NPM -> HCMS 8741 is allowed (fw-edge 1037)" "[ \"\$(j npm_hcms)\" = True ]"
 expect "NPM -> secnodetls 9090 is still outside the allow-list" "[ \"\$(j npm_secnode)\" = False ]"
-expect "caddy -> Wazuh manager 1514 is allowed (fw-edge 1052)" "[ \"\$(j caddy_wazuh)\" = True ]"
-expect "caddy -> Wazuh enrolment 1515 is allowed" "[ \"\$(j caddy_enrol)\" = True ]"
-expect "caddy -> SIEM on another port still alerts" "[ \"\$(j caddy_siem_web)\" = False ]"
+expect "retired caddy -> Wazuh manager 1514 is no longer allow-listed (fw-edge 1052 removed)" "[ \"$(j retired_caddy_wazuh)\" = False ]"
+expect "retired caddy -> Wazuh enrolment 1515 is no longer allow-listed" "[ \"$(j retired_caddy_enrol)\" = False ]"
+expect "bauth -> Wazuh manager 1514 is still allowed (fw-edge 1050)" "[ \"$(j bauth_wazuh)\" = True ]"
 expect "a SYN with no flow back is an unanswered attempt" "[ \"\$(j syn_only_unanswered)\" = True ]"
 expect "an answered TCP flow is a connection" "[ \"\$(j answered)\" = False ]"
 expect "UDP is never treated as unanswered" "[ \"\$(j udp_never_unanswered)\" = False ]"
@@ -128,3 +129,36 @@ print(json.dumps([f("10.20.0.20","203.0.113.20",80,"TCP"), f("10.20.0.20","203.0
   f("10.20.0.20","203.0.113.20",22,"TCP"), f("10.20.0.7","203.0.113.20",443,"TCP"), f("10.20.0.20","203.0.113.20",443,"UDP"),
   E.FIXED_CEILING == {"backup_upload": "backup upload", "apt_upstream": "apt cache download"}]))')
 expect "only the apt cache's http/https downloads are counted apart" "[ '$out' = '[true, true, false, false, false, true]' ]"
+
+# 2026-12-20: dmz_bytes_out_spike only on a meaningful volume (KB-level blips like 7 KB on caddy never fire).
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import json, engine as E
+f = lambda c, m, s: E.dmz_bytes_spike(c, m, s)[0]
+print(json.dumps([f(7388, 1069, 1545), f(12562, 1511, 2634), f(1000000, 1069, 1545), f(927873, 92565, 118415),
+  f(30000000, 1000, 1500), f(662369786, 24935, 16888), f(4543908081, 183597824, 803812710),
+  f(160000000, 147000000, 20000000), f(200000000, 1000000, 100000),
+  E.TH["zscore"] == 4.0]))')
+expect "dmz_bytes_out_spike: KB/1 MB blips and sub-MB spikes do not fire; 30 MB+ real spikes do" \
+  "[ '$out' = '[false, false, false, false, true, true, true, false, true, true]' ]"
+
+# end to end through roll_hours on a scratch state.db
+out=$(cd "$AGENTS_DIR/anomaly-engine" && python3 -c '
+import os, sqlite3, tempfile, engine as E
+E.DB = sqlite3.connect(":memory:")
+E.DB.executescript("CREATE TABLE hourly(metric TEXT, entity TEXT, hour INTEGER, count REAL, PRIMARY KEY(metric, entity, hour));"
+                   "CREATE TABLE stats(metric TEXT, entity TEXT, hod INTEGER, n INTEGER, mean REAL, m2 REAL, PRIMARY KEY(metric, entity, hod));")
+E.ACTIVE = True
+cur = int(E.NOW // 3600)
+hod = __import__("datetime").datetime.fromtimestamp((cur - 1) * 3600, E.TZ).hour
+for ent in ("quiet-kb", "quiet-30mb", "lines-host"):
+    m = "lines" if ent == "lines-host" else "dmz_bytes_out"
+    E.DB.execute("INSERT INTO stats VALUES(?,?,?,?,?,?)", (m, ent, hod, 20, 1000.0, 19 * 1500.0 ** 2))
+E.DB.execute("INSERT INTO hourly VALUES(?,?,?,?)", ("dmz_bytes_out", "quiet-kb", cur - 1, 7388))
+E.DB.execute("INSERT INTO hourly VALUES(?,?,?,?)", ("dmz_bytes_out", "quiet-30mb", cur - 1, 30000000))
+E.DB.execute("INSERT INTO hourly VALUES(?,?,?,?)", ("lines", "lines-host", cur - 1, 20000))
+got = []
+E.emit = lambda det, entity, *a, **k: got.append(det + ":" + entity)
+E.roll_hours()
+print(",".join(sorted(got)))')
+expect "roll_hours: 7 KB DMZ hour is silent, 30 MB DMZ hour alerts, lines volume_spike unchanged" \
+  "[ '$out' = 'dmz_bytes_out_spike:quiet-30mb,volume_spike:lines-host' ]"

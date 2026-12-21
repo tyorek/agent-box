@@ -38,9 +38,58 @@ else
     fi
 fi
 
+# Have Qwen4 (CT 210) write a compact first-draft X + Facebook roundup from the audited digest
+# (draft_roundup.py -> reports/roundup-D.json, hard-capped at 3,300 bytes so Dani's webhook wake
+# never truncates it), then POST that JSON to Dani's roundup webhook. Dani verifies/edits it and
+# asks the admin for approval. Runs only on the changed=1 path below. Skips silently unless both
+# DANI_ROUNDUP_WEBHOOK_URL and DANI_ROUNDUP_WEBHOOK_SECRET are set in agent.env. The secret goes to
+# python3 via the environment, never on a command line. A failed draft or POST only warns and never
+# changes the exit code.
+dani_roundup_webhook() {
+    local file="$1" out rc d draft
+    [ -n "${DANI_ROUNDUP_WEBHOOK_URL:-}" ] && [ -n "${DANI_ROUNDUP_WEBHOOK_SECRET:-}" ] || return 0
+    [ -s "$file" ] || { agent_log "WARNING: Dani roundup webhook skipped, ${file} is missing or empty" >&2; return 0; }
+    d=$(basename "$file" .md); draft="reports/roundup-${d}.json"
+    rm -f "$draft"
+    if ! python3 ./draft_roundup.py "$file" --out "$draft" >/dev/null 2>"$draft.err"; then
+        agent_log "WARNING: Qwen roundup draft failed for ${d}; Dani webhook not sent ($(tail -1 "$draft.err" 2>/dev/null))" >&2
+        rm -f "$draft.err"; return 0
+    fi
+    rm -f "$draft.err"
+    [ -s "$draft" ] || { agent_log "WARNING: Qwen roundup draft ${draft} is missing or empty; Dani webhook not sent" >&2; return 0; }
+    out=$(DANI_ROUNDUP_WEBHOOK_URL="$DANI_ROUNDUP_WEBHOOK_URL" DANI_ROUNDUP_WEBHOOK_SECRET="$DANI_ROUNDUP_WEBHOOK_SECRET" \
+        python3 - "$draft" 2>&1 <<'PY'
+import os, sys, urllib.error, urllib.request
+path = sys.argv[1]
+url = os.environ["DANI_ROUNDUP_WEBHOOK_URL"]
+secret = os.environ["DANI_ROUNDUP_WEBHOOK_SECRET"]
+with open(path, "rb") as f:
+    body = f.read().strip()
+if len(body) > 3300:
+    print(f"payload is {len(body)} bytes, over the 3300-byte cap; not sent"); sys.exit(1)
+req = urllib.request.Request(url, data=body, method="POST", headers={
+    "Content-Type": "application/json", "Authorization": "Bearer " + secret})
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        print("HTTP", r.status)
+except urllib.error.HTTPError as e:
+    print("HTTP", e.code, e.reason); sys.exit(1)
+except Exception as e:
+    print(type(e).__name__ + ":", str(getattr(e, "reason", e))); sys.exit(1)
+PY
+    ); rc=$?
+    out=${out//"$DANI_ROUNDUP_WEBHOOK_SECRET"/[redacted]}
+    if [ "$rc" -eq 0 ]; then
+        agent_log "Dani roundup webhook: sent $(basename "$draft") ($(wc -c < "$draft" | tr -d " ") bytes, $out)"
+    else
+        agent_log "WARNING: Dani roundup webhook failed for $(basename "$draft") ($out)" >&2
+        return 1
+    fi
+}
+
 # 3. Publish the newest audited report to the Homepage "News digest" tile. A failed push only warns.
 latest=$(ls reports/????-??-??.md 2>/dev/null | sort | tail -1)
-[ -n "$changed" ] && [ -n "$latest" ] && { agent_publish "$latest" news.md || true; }
+[ -n "$changed" ] && [ -n "$latest" ] && { agent_publish "$latest" news.md || true; dani_roundup_webhook "$latest" || true; }
 
 if [ "$rc" -eq 2 ] && [ -z "${KUMA_MSG:-}" ]; then
     kind=$(tail -1 "$(dirname "$AUDIT")/audit-log.jsonl" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kind","content"))' 2>/dev/null)
