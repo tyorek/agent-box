@@ -76,7 +76,7 @@ def ask_grok(bundle):
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
         f.write(prompt)
         f.flush()
-        cmd = [exe, "--prompt-file", f.name, "--max-turns", "15", "--permission-mode", "dontAsk",
+        cmd = [exe, "--prompt-file", f.name, "--max-turns", "30", "--permission-mode", "dontAsk",
                "--allow", "WebFetch", "--allow", "WebSearch", "--rules", rules,
                "--no-subagents", "--no-memory", "--no-plan"]
         for tool in ("Bash", "Read", "Edit", "Write", "Grep", "MCPTool"):

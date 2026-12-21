@@ -1131,7 +1131,7 @@ def _openai_tools(tools):
 def local_call(system, messages, tools=None):
     payload = {
         "model": LOCAL_MODEL,
-        "max_tokens": 2048,
+        "max_tokens": 6144,
         "temperature": 0.2,
         "reasoning_effort": "low",
         "messages": [{"role": "system", "content": system}] + messages,

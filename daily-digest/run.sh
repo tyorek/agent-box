@@ -75,6 +75,45 @@ else
 fi
 echo
 
+# ------------------------------------------------- Proxmox backups (vzdump)
+# Recent vzdump tasks from the same read-only PVEAuditor token, so a failed guest backup
+# (e.g. 2026-12-20 "job errors", VM 106) shows up in the digest with its ERROR lines.
+echo "## Proxmox backups (vzdump)"
+pve_node=$(jq -r '[.data[]? | select(.type=="node") | .node][0] // "pve"' <<<"${res:-}" 2>/dev/null)
+[ -n "$pve_node" ] && [ "$pve_node" != null ] || pve_node=pve
+tasks=
+if [ -n "${PROXMOX_URL:-}" ] && tasks=$(curl -sk -m 20 -f \
+        -H "Authorization: PVEAPIToken=${PROXMOX_TOKEN_ID:-}=${PROXMOX_TOKEN_SECRET:-}" \
+        "${PROXMOX_URL}/api2/json/nodes/${pve_node}/tasks?typefilter=vzdump&limit=5&source=all") && jq -e '.data | type == "array"' <<<"$tasks" >/dev/null 2>&1; then
+    echo '```'
+while IFS=$'\t' read -r bs be bst; do
+        printf '%s -> %s CT  status=%s\n' "$(date -d "@$bs" '+%Y-%m-%d %H:%M')" "$( [ "$be" = running ] && echo running || date -d "@$be" '+%H:%M')" "$bst"
+    done < <(jq -r '.data | sort_by(.starttime) | reverse | .[] | [.starttime, (.endtime // "running"), (.status // "running")] | @tsv' <<<"$tasks")
+    echo '```'
+    latest=$(jq -c '.data | sort_by(.starttime) | reverse | .[0] // empty' <<<"$tasks")
+    if [ -z "$latest" ]; then
+        echo "No vzdump tasks found."
+    else
+        lstatus=$(jq -r '.status // "running"' <<<"$latest")
+        lupid=$(jq -r '.upid' <<<"$latest")
+        if [ "$lstatus" != OK ] && [ "$lstatus" != running ]; then
+            echo "Latest vzdump task finished with status: $lstatus. ERROR lines from its task log:"
+            echo '```'
+            if tlog=$(curl -sk -m 20 -f -G --data-urlencode 'limit=5000' \
+                    -H "Authorization: PVEAPIToken=${PROXMOX_TOKEN_ID:-}=${PROXMOX_TOKEN_SECRET:-}" \
+                    "${PROXMOX_URL}/api2/json/nodes/${pve_node}/tasks/${lupid}/log"); then
+                jq -r '.data[].t' <<<"$tlog" | grep -E '(^|[[:space:]])ERROR:' | head -n 20 || echo "(no ERROR lines in the task log)"
+            else
+                echo "ERROR: could not read the vzdump task log (curl exit $?)"
+            fi
+            echo '```'
+        fi
+    fi
+else
+    echo "ERROR: Proxmox vzdump task list request failed"
+fi
+echo
+
 # ---------------------------------------------------------------- DNS
 echo "## DNS"
 echo "### Technitium stats (last 24 hours)"

@@ -343,7 +343,7 @@ def _call_qwen_narrative(payload, timeout=60):
     model = os.environ.get("LOCAL_LLM_MODEL") or "qwen4-35b-a3b"
     body = json.dumps({
         "model": model,
-        "max_tokens": 450,
+        "max_tokens": 4096,
         "temperature": 0.2,
         "reasoning_effort": "low",
         "messages": [

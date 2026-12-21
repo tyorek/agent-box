@@ -90,6 +90,12 @@ PY
 # 3. Publish the newest audited report to the Homepage "News digest" tile. A failed push only warns.
 latest=$(ls reports/????-??-??.md 2>/dev/null | sort | tail -1)
 [ -n "$changed" ] && [ -n "$latest" ] && { agent_publish "$latest" news.md || true; dani_roundup_webhook "$latest" || true; }
+# Retry a missed Dani roundup: if today's audited report is published but its roundup JSON was
+# never written (Qwen draft failed or timed out), draft and send it on this run instead of losing it.
+if [ -z "$changed" ] && [ -s "reports/$TODAY.md" ] && [ ! -e "reports/.held/$TODAY.md" ]         && [ ! -s "reports/roundup-$TODAY.json" ]         && [ -n "${DANI_ROUNDUP_WEBHOOK_URL:-}" ] && [ -n "${DANI_ROUNDUP_WEBHOOK_SECRET:-}" ]; then
+    agent_log "roundup-$TODAY.json missing for the published digest; retrying the Qwen draft and Dani webhook"
+    dani_roundup_webhook "reports/$TODAY.md" || true
+fi
 
 if [ "$rc" -eq 2 ] && [ -z "${KUMA_MSG:-}" ]; then
     kind=$(tail -1 "$(dirname "$AUDIT")/audit-log.jsonl" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kind","content"))' 2>/dev/null)

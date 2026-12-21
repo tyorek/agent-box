@@ -3,7 +3,7 @@
 
 Builds a cited, deduplicated, redacted evidence pack for a failure question from what CT 107 can read:
 agent job logs (failure lines and lines matching the question), recent operational agent reports
-(not attack-stories or osint-digest reports), state/change-window.tsv, and the CT 112 syslog mount (/srv/syslog, read-only)
+(not attack-stories or osint-digest reports), state/change-window.tsv, recent Proxmox vzdump backup tasks (read-only API), and the CT 112 syslog mount (/srv/syslog, read-only)
 for hosts named in the question. The pack is hard-capped (default 7500 chars) so Qwen4 stays fast.
 """
 import argparse, datetime as dt, glob, json, os, re, sys
@@ -144,6 +144,74 @@ def syslog_hosts():
         return []
 
 
+def _pve_env():
+    env = dict(os.environ)
+    path = os.environ.get("AGENT_ENV", "/home/agent/.config/agent.env")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln.startswith("export "):
+                    ln = ln[7:].strip()
+                if not ln or ln.startswith("#") or "=" not in ln:
+                    continue
+                k, v = ln.split("=", 1)
+                env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    except OSError:
+        pass
+    return env
+
+
+def vzdump_items(limit=5, timeout=8):
+    """Recent Proxmox vzdump tasks via the existing read-only PVEAuditor token (GET only).
+    Returns [(score, text)]; for any task whose status is not OK, adds the ERROR lines of its task log."""
+    import ssl, urllib.parse, urllib.request
+    env = _pve_env()
+    url, tid, sec = env.get("PROXMOX_URL"), env.get("PROXMOX_TOKEN_ID"), env.get("PROXMOX_TOKEN_SECRET")
+    if not (url and tid and sec):
+        return [(1, "- [pve vzdump] ERROR: PROXMOX_URL/PROXMOX_TOKEN_ID/PROXMOX_TOKEN_SECRET not available; backup task status not read")]
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    def get(path):
+        req = urllib.request.Request(url.rstrip("/") + "/api2/json" + path, headers={"Authorization": f"PVEAPIToken={tid}={sec}"})
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            return json.load(r).get("data")
+
+    try:
+        nodes = [n.get("node") for n in (get("/nodes") or []) if n.get("node")] or ["pve"]
+        tasks = []
+        for n in nodes:
+            for t in get(f"/nodes/{n}/tasks?typefilter=vzdump&limit={limit}&source=all") or []:
+                t["_node"] = n
+                tasks.append(t)
+    except Exception as e:  # network, auth, parse: report the gap, never fail the pack
+        return [(1, f"- [pve vzdump] ERROR: could not read Proxmox vzdump tasks ({type(e).__name__}: {clip(str(e), 120)})")]
+    tasks.sort(key=lambda t: t.get("starttime") or 0, reverse=True)
+    tasks = tasks[:limit]
+    if not tasks:
+        return [(1, "- [pve vzdump] no vzdump tasks found")]
+    fmt = lambda ts: dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else "?"
+    items = []
+    for i, t in enumerate(tasks):
+        status = t.get("status") or "running"
+        bad = status != "OK"
+        items.append(((6 if bad else 2) + (2 if i == 0 else 0),
+                      f"- [pve vzdump task] {fmt(t.get('starttime'))} -> {fmt(t.get('endtime')) if t.get('endtime') else 'running'} CT  status={status}"))
+        if bad and t.get("upid") and status != "running":
+            try:
+                lg = get(f"/nodes/{t['_node']}/tasks/{urllib.parse.quote(t['upid'], safe='')}/log?limit=5000") or []
+                errs = [e.get("t", "") for e in lg if re.search(r"(^|\s)ERROR:", e.get("t", ""))]
+                for e in errs[:10]:
+                    items.append((9, f"- [pve vzdump log {fmt(t.get('starttime'))}] {clip(e, 300)}"))
+                if not errs:
+                    items.append((5, f"- [pve vzdump log {fmt(t.get('starttime'))}] status {status}, no ERROR lines in the task log"))
+            except Exception as e:
+                items.append((5, f"- [pve vzdump log] ERROR: could not read task log ({type(e).__name__})"));
+    return items
+
+
 def collect(query, host=None, hours=24, agents_dir=AGENTS, now=None, cap=CAP):
     now = now or dt.datetime.now()
     since = now - dt.timedelta(hours=hours)
@@ -238,6 +306,15 @@ def collect(query, host=None, hours=24, agents_dir=AGENTS, now=None, cap=CAP):
     rep_items.sort(key=lambda x: -x[0])
     pack.add(2, "recent agent reports", rep_items[:16])
     sources.append("*/reports/*.md except attack-stories and osint-digest (CS/OSINT, /isaac scope)")
+
+    # 5. Proxmox vzdump backup tasks (read-only PVEAuditor token); failures carry their ERROR lines
+    try:
+        bk = vzdump_items()
+    except Exception as e:
+        bk = [(1, f"- [pve vzdump] ERROR: backup status lookup failed ({type(e).__name__})")]
+    backup_q = bool(re.search(r"backup|vzdump|pbs|snapshot", query, re.I))
+    pack.add(0 if backup_q else 2, "Proxmox backups (vzdump tasks, read-only API)", bk)
+    sources.append("pve /nodes/*/tasks?typefilter=vzdump (+ task log ERROR lines)")
 
     # 6. syslog for named hosts
     for h in q_hosts[:3]:

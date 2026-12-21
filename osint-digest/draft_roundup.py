@@ -39,7 +39,7 @@ socket.getaddrinfo = _prefer_v4
 
 LLM_URL = (os.environ.get("LLM_URL") or os.environ.get("LOCAL_LLM_URL") or "http://192.168.99.9:8080").rstrip("/")
 MODEL = os.environ.get("LOCAL_LLM_MODEL") or "qwen4-35b-a3b"
-TIMEOUT = 120
+TIMEOUT = float(os.environ.get("LOCAL_LLM_TIMEOUT") or 420)
 MAX_BYTES = 3300
 X_MAX = 1350
 FB_MAX = 1550
@@ -104,7 +104,7 @@ def call_model(report, date):
             "Write the X and Facebook first drafts as JSON.")
     body = json.dumps({
         "model": MODEL,
-        "max_tokens": 6000,  # reasoning_effort low still thinks ~2-3K tokens before the JSON
+        "max_tokens": 12000,  # reasoning_effort low still thinks ~2-3K tokens before the JSON
         "temperature": 0.2,
         "reasoning_effort": "low",
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
@@ -212,7 +212,15 @@ def main():
         if not report:
             raise RuntimeError("report is empty")
         health_ok()
-        answer, finish = call_model(report, date)
+        # One retry: a slow or over-long Qwen4 answer used to lose the day's Dani roundup for good.
+        for attempt in (1, 2):
+            try:
+                answer, finish = call_model(report, date)
+                break
+            except Exception as e:  # noqa: BLE001
+                if attempt == 2:
+                    raise
+                log(f"attempt 1 failed for {date}: {type(e).__name__}: {e}; retrying once")
         x, fb = parse_answer(answer)
         payload = build_payload(date, normalize(x), normalize(fb))
         n = len(payload.encode("utf-8"))

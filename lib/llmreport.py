@@ -100,7 +100,7 @@ def load_settings():
 def call_local(cfg, system, user, think=0):
     body = json.dumps({
         "model": cfg["LOCAL_LLM_MODEL"],
-        "max_tokens": 2048 + think,
+        "max_tokens": 6144 + think,
         "temperature": 0.2,
         "reasoning_effort": ("high" if think else "low"),  # Qwen4 chat template accepts low, high, xhigh (not medium)
         "messages": [
@@ -201,7 +201,7 @@ def call_grok_cli(cfg, prompt):
     with tempfile.TemporaryDirectory() as empty, tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
         f.write(prompt)
         f.flush()
-        cmd = [exe, "--prompt-file", f.name, "--max-turns", "1", "--permission-mode", "dontAsk",
+        cmd = [exe, "--prompt-file", f.name, "--max-turns", "3", "--permission-mode", "dontAsk",
                "--disable-web-search", "--no-subagents", "--no-memory", "--no-plan"]
         for tool in ("Bash", "Read", "Edit", "Write", "Grep", "WebFetch", "MCPTool"):
             cmd += ["--deny", tool]
