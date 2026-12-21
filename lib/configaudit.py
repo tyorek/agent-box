@@ -28,18 +28,20 @@ def get(base, token, path):
         return json.load(r)
 
 
-def files_of(report, with_lines):
-    """The files that matter, worst first; volatile ones are only counted."""
-    rows = [f for f in report.get("files") or [] if f.get("category") != "volatile"]
+def files_of(report, with_lines, include_volatile=False, max_files=MAX_FILES):
+    """The files that matter, worst first. By default volatile ones are only counted;
+    pass include_volatile=True so an approver can verify volatile paths and notes too."""
+    rows = [f for f in report.get("files") or []
+            if include_volatile or f.get("category") != "volatile"]
     rows.sort(key=lambda f: (ORDER.get(f.get("category"), 1), f.get("path", "")))
     out = []
-    for f in rows[:MAX_FILES]:
+    for f in rows[:max_files]:
         item = {k: f[k] for k in ("path", "change", "category", "note") if f.get(k)}
         if with_lines and f.get("examples"):
             item["examples"] = {name: [str(line)[:MAX_LINE] for line in lines[:MAX_LINES]]
                                 for name, lines in f["examples"].items()}
         out.append(item)
-    return out, max(0, len(rows) - MAX_FILES)
+    return out, max(0, len(rows) - max_files)
 
 
 def collect(group, base, token, seen):

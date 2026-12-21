@@ -33,12 +33,31 @@ def post(base, token, path, body):
 
 
 def decision(text):
-    """(approve, reason), or None if the answer is not the JSON asked for. Only a literal true approves."""
+    """(approve, reason), or None if the answer is not the JSON asked for. Only a literal true approves.
+    Accepts either a bare JSON object or a Grok CLI response ending with that JSON object."""
+    cleaned = llmreport.clean(text.replace("```json", "```")).strip()
+    d = None
     try:
-        d = json.loads(llmreport.clean(text.replace("```json", "```")))
+        d = json.loads(cleaned)
+    except ValueError:
+        dec = json.JSONDecoder()
+        for idx in range(len(cleaned) - 1, -1, -1):
+            if cleaned[idx] != "{":
+                continue
+            try:
+                obj, end = dec.raw_decode(cleaned, idx)
+            except ValueError:
+                continue
+            tail = cleaned[end:].strip()
+            if isinstance(obj, dict) and (not tail or tail == "```"):
+                d = obj
+                break
+    try:
+        if not isinstance(d, dict) or not isinstance(d["approve"], bool):
+            return None
         reason = " ".join(str(d["reason"]).split())[:300]
         return d["approve"] is True and bool(reason), reason or "no reason given"
-    except (ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return None
 
 
@@ -110,20 +129,25 @@ def main(argv):
             elif name not in listed:
                 board[name] = ("held", "held on an earlier run")
             continue
-        files, more = configaudit.files_of(report, True)
+        files, more = configaudit.files_of(report, True, include_volatile=True, max_files=40)
         if report.get("verdict") != "agent_approvable":
             now_held[name] = h
             board[name] = ("needs you", report.get("reason") or "needs an admin")
             lines.append(f"- {name}: left for the admin, {report.get('reason')}"); continue
-        if not report.get("files"):
+        counts = report.get("counts") or {}
+        counted_changes = sum(int(v or 0) for v in counts.values())
+        if not report.get("files") and not counted_changes:
             ok, why, by = True, "identical to the approved baseline", "no model needed"
         elif more:
             now_held[name] = h
             board[name] = ("held", "too many changed files to audit")
             lines.append(f"- {name}: left for the admin, too many changed files to audit"); continue
         else:
-            item = {"device": name, "type": dev.get("device_type"), "hcms_reason": report.get("reason"),
-                    "counts": report.get("counts"), "files": files}
+            item = {"device": name, "type": dev.get("device_type"),
+                    "backup_version": dev.get("candidate_version"),
+                    "baseline_version": dev.get("baseline_version"),
+                    "hcms_reason": report.get("reason"),
+                    "counts": counts, "files": files}
             ok, why, by = audit(cfg, system, item)
         if ok is None:
             unaudited[name] = h
