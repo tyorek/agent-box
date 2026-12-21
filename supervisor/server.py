@@ -70,7 +70,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import agentlib  # noqa: E402
 import baselines  # noqa: E402  (beside this file)
 import isaac_cmd  # noqa: E402  (beside this file; /isaac in the chat, lab-automation-plan 0034)
-import ana_cmd  # noqa: E402  (beside this file; /ana RCA + solutions and /help, lab-automation-plan 0039)
+import ana_cmd
+import kuma_webhook  # noqa: E402  (beside this file; /ana RCA + solutions and /help, lab-automation-plan 0039)
 AGENT_NAMES = {n: ((a.get("supervisor") or {}).get("match") or n)
                for n, a in agentlib.registry(os.path.join(HOME, "agents", "agents.json")).items()
                if (a.get("supervisor") or {}).get("runnable")}
@@ -497,6 +498,20 @@ def queue_approval(action, full, content, user_msg, conv_id):
     return (f"PENDING approval {aid}: {what} {full}. Nothing has changed yet. It waits for the admin to approve "
             "it in the chat's Approvals panel (Kuma alerts him). Tell him it's waiting; don't say it's done.")
 
+def queue_triage_approval(monitor, route, msg, report, triage_id):
+    aid = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+    rec = {
+        "id": aid, "action": "triage", "path": f"kuma:{monitor}", "content": None,
+        "old_sha": None, "existed": False, "diff": str(report or "")[:20000],
+        "question": f"Kuma alarm ({route}): {monitor} -- {msg}"[:500],
+        "conv": str(triage_id or "")[:8], "created": time.time(), "status": "pending",
+    }
+    with APPROVAL_LOCK:
+        _save_approval(rec)
+    log(f"triage approval {aid} queued: kuma:{monitor} ({route})")
+    threading.Thread(target=kuma_push, daemon=True).start()
+    return aid
+
 def no_queue_writes(full):
     if _under(full, [os.path.realpath(APPROVALS_DIR)]):
         raise ValueError("the approvals queue can't be written by the model")
@@ -544,6 +559,8 @@ def decide_approval(aid, decision, who):
             rec["status"] = "expired"
         elif decision == "deny":
             rec["status"] = "denied"
+        elif rec.get("action") == "triage":
+            rec["status"] = "approved"
         else:
             try:
                 full = box_path(rec["path"])          # the deny list may have grown since
@@ -1610,6 +1627,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 FAILS.pop(ip, None)
             log(f"{ip} login ok")
             return self.jsend(200, {"token": tok, "hours": SESSION_HOURS})
+
+        if path == "/api/kuma-webhook":
+            ok, code, err = kuma_webhook.check_auth(self.client_address[0], self.headers, agents_dir=AGENTS)
+            if not ok:
+                log(f"{self.client_address[0]} kuma-webhook refused ({code}): {err}")
+                return self.jsend(code, {"error": err})
+            qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+            sync = "sync=1" in qs.split("&")
+            try:
+                res = kuma_webhook.handle_webhook(
+                    req, agents_dir=AGENTS, queue_approval_fn=queue_triage_approval, sync=sync,
+                )
+            except ValueError as e:
+                return self.jsend(400, {"error": str(e)})
+            except Exception as e:
+                log(f"kuma-webhook error: {e}")
+                return self.jsend(500, {"error": "triage error"})
+            log(f"{self.client_address[0]} kuma-webhook monitor={res.get('monitor')} "
+                f"outcome={res.get('action') or res.get('ignored') or ('deduped' if res.get('deduped') else 'accepted')}")
+            return self.jsend(202 if res.get("accepted") else 200, res)
 
         tok = self.authed()
         if not tok:
