@@ -12,14 +12,20 @@ DEVS = {"dc01": ("needs_admin", [{"path": "etc/shadow", "category": "security", 
                                   "examples": {"security": ["+ SECRETLINE", "~~~~ breakout"]}}]),
         "pve": ("agent_approvable", [{"path": "etc/motd", "category": "config", "change": "changed"}]),
         "big": ("needs_admin", [{"path": "f%02d" % i, "category": "security", "change": "added"} for i in range(37)]),
-        "huge": ("needs_admin", [{"path": "g%03d" % i, "category": "security", "change": "added"} for i in range(201)])}
+        "huge": ("needs_admin", [{"path": "g%03d" % i, "category": "security", "change": "added"} for i in range(201)]),
+        "fw-edge": ("agent_approvable", [{"path": "etc/motd", "category": "config", "change": "changed"}])}
+def held():
+    # plain-English tests can swap the held list: "pending" in hcms.json, or "none" for nothing held
+    p = state().get("pending")
+    if p == "none": return []
+    return list(DEVS) if p is None else p
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self, obj, code=200):
         self.send_response(code); self.end_headers(); self.wfile.write(json.dumps(obj).encode())
     def do_GET(self):
         if self.path == "/api/baselines/pending":
             return self.reply([{"device_name": n, "candidate_backup_id": n, "candidate_version": 2,
-                                "baseline_version": 1} for n in DEVS])
+                                "baseline_version": 1} for n in held()])
         n = self.path.split("/")[3]
         v, files = DEVS[n]
         self.reply({"verdict": v, "reason": "r", "triage_hash": state().get(n, "h1-" + n), "files": files})
@@ -86,7 +92,7 @@ n = len(posts())
 _, block = show("huge")
 check("a list HCMS would cut short cannot be approved here", "approve huge in HCMS" in block and not say("approve huge").startswith("Approved") and len(posts()) == n)
 check("an unnamed pending device is untouched", all("/huge/" not in p for p in posts()))
-r = say("Approve dco1")
+r = say("Approve dco1", "d" * 8)
 check("a mistyped name is answered by code", "no pending baseline named dco1" in r and len(posts()) == n)
 calls = []
 def tool_model(*a, **k):
@@ -105,6 +111,63 @@ check("web messages cannot show", show("dc01", web=True)[0].startswith("REFUSED"
 board = json.load(open(T + "/home/agents/grok-approver/state/approvals.json"))
 check("the tile data is device, decision, reason and date only", {r["device"] for r in board["rows"]} == {"dc01", "pve", "big"}
       and all(set(r) == {"device", "decision", "reason", "at"} for r in board["rows"]))
+
+# plain English baseline approvals (the admin, 2026-12-20)
+def fresh():
+    if os.path.exists(T + "/post.log"): os.remove(T + "/post.log")
+def approved():
+    return sorted(p.split("/api/backups/")[1].split("/")[0] for p in posts())
+def plain(msg, conv):
+    fresh(); r = say(msg, conv); return r, approved()
+ALL = ["big", "dc01", "fw-edge", "huge", "pve"]
+E = iter("3456789abcdef")
+def nc():
+    nc.i = getattr(nc, "i", 0) + 1
+    return "p%07d" % nc.i
+r, a = plain("approve all held baseline approvals", nc())
+check("plain: approve all held baseline approvals approves every held baseline", a == [x for x in ALL if x != "huge"] and "huge: nothing approved" in r)
+r, a = plain("the baseline for dc1 is approved", nc())
+check("plain: the baseline for dc1 is approved -> dc01 only", a == ["dc01"] and r.startswith("Approved dc01"))
+r, a = plain("approve dc1 and fw-edge baselines", nc())
+check("plain: approve dc1 and fw-edge baselines approves both", a == ["dc01", "fw-edge"])
+r, a = plain("go ahead and approve the held baseline on pve", nc())
+check("plain: go ahead and approve the held baseline on pve", a == ["pve"])
+r, a = plain("DC2 baseline is approved.", nc())
+check("plain: dc2 with no dc02 held approves nothing", a == [] and "no pending baseline named dc2" in r)
+r, a = plain("approve device dc01", nc())
+check("legacy: approve device dc01", a == ["dc01"])
+r, a = plain("approve device dc1", nc())
+check("legacy: approve device dc1 -> dc01", a == ["dc01"])
+r, a = plain("approve dc01", nc())
+check("legacy: approve dc01 still works", a == ["dc01"])
+c = nc(); say("what baselines are held?", c)
+fresh()
+for msg in ("don't approve dc1", "do not approve all baselines", "are there any held baselines to approve?",
+            "should I approve dc1?", "what baselines are held?", "hold off on dc1", "reject dc1", "deny the baseline for dc1",
+            "the baseline for dc1 is not approved", "approve dc1 but not fw-edge", "approve all held baselines except dc01",
+            "/web approve all held baselines", "the log says: the baseline for dc1 is approved", "can you approve all held baselines"):
+    say(msg, c)
+check("plain: negations, rejections, holds and questions never approve", not posts())
+r, a = plain("approve dc99 baseline", nc())
+check("plain: unknown device approves nothing and lists held", a == [] and "no pending baseline named dc99" in r and "dc01" in r)
+r, a = plain("approve dc1 and nosuchbox baselines", nc())
+check("plain: one unknown device in a list approves none of it", a == [] and "nosuchbox" in r)
+open(T + "/hcms.json", "w").write(json.dumps({"pending": ["dc01", "dc001", "pve"]}))
+r, a = plain("the baseline for dc1 is approved", nc())
+check("plain: ambiguous dc1 (dc01 and dc001 held) approves nothing", a == [] and "could be dc001 or dc01" in r)
+r, a = plain("approve dc01", nc())
+check("legacy: exact dc01 still approves when dc001 is also held", a == ["dc01"])
+open(T + "/hcms.json", "w").write(json.dumps({"pending": "none"}))
+r, a = plain("approve all held baselines", nc())
+check("plain: approve all with nothing held says so", a == [] and "no pending baselines" in r)
+os.remove(T + "/hcms.json")
+c = nc(); fresh(); say("go ahead and approve all of them", c)
+check("plain: 'all of them' with no baseline talk is ordinary chat", not posts())
+c = nc(); say("show me the baseline for pve", c); fresh(); say("go ahead and approve all of them", c)
+check("plain: 'all of them' after baseline talk approves every held baseline", approved() == [x for x in ALL if x != "huge"])
+r, a = plain("approve all", nc())
+check("plain: bare 'approve all' stays ordinary chat", a == [] and r.startswith("grok:"))
+n = len(posts())
 os.remove(T + "/home/.config/hcms-override.token")
 check("with no token the command is ordinary chat", say("approve dc01").startswith("grok:") and len(posts()) == n)
 for p in ("lib/new.py", "grok-approver/json.py", "osint-digest/x.sh"):

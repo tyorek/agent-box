@@ -5,7 +5,8 @@ The override token lives in ~/.config/hcms-override.token (outside agent.env, so
 Grok and the agents never get it in their environment, and on the chat's deny list). Only this module
 reads it. No model approves anything: a model may ask for a baseline to be shown, the block the admin reads
 is printed by this code, and the approval happens only when his own message is an approval command
-naming that device. It is bound to the triage hash he was shown, or, if he was not shown it in this
+naming that device (plain English is fine: "approve all held baseline approvals", "the baseline
+for dc1 is approved"). It is bound to the triage hash he was shown, or, if he was not shown it in this
 chat, to the hash of the list printed with the result.
 """
 import json
@@ -34,6 +35,79 @@ ASK = re.compile(rf"^\s*(?:what(?:'s|\s+has)?\s+changed|show\s+(?:me\s+)?(?:the\
 COMMAND = re.compile(
     rf"^\s*(?:yes[,.]?\s+)?(?:please\s+)?(?:(?:approved?|accept(?:ed)?)\s+(?:the\s+)?(?:baselines?\s+(?:for\s+|on\s+)?)?"
     rf"(?P<a>{LIST})(?:(?:'s)?\s+baselines?)?|(?P<b>{LIST})\s+(?:is|are)\s+approved)(?:\s+please)?\s*[.!]*\s*$", re.I)
+
+# Plain English (the admin, 2026-12-20): "approve all held baseline approvals", "the baseline for dc1 is approved".
+# Code still decides alone; the whole message must be one approval statement about baselines or held devices.
+SUFFIXES = (".ad.example.com", ".home.arpa", ".example.com")
+ALL_WORDS = {"all", "every", "everything", "each"}
+GROUP_WORDS = {"held", "pending", "them", "these", "those"}
+BASE_WORDS = {"baseline", "baselines"}
+FILLER = {"the", "a", "an", "my", "our", "of", "for", "on", "in", "with", "to", "that", "which", "are", "is",
+          "held", "pending", "waiting", "approval", "approvals", "device", "devices", "both", "remaining",
+          "current", "currently", "baseline", "baselines", "them", "these", "those", "and", "&", "ones"}
+LEAD = re.compile(r"^(?:(?:yes|ok|okay|sure|please|go ahead|go|and|then|now|also|lets|let's)[,\s]+)+", re.I)
+TAIL = re.compile(r"(?:[,\s]+(?:please|now|thanks|thank you))+$", re.I)
+IMPERATIVE = re.compile(r"^(?:approve|accept)\s+(?P<t>.+)$", re.I)
+DECLARATIVE = re.compile(r"^(?P<t>.+?)\s+(?:is|are)\s+(?:approved|accepted)$", re.I)
+# Anything that negates, questions, qualifies or only reports: never an approval.
+BLOCK = re.compile(r"[?]|\b(?:don'?t|do not|doesn'?t|didn'?t|never|no|not|none|nothing|reject\w*|deny|denied|"
+                   r"decline\w*|refus\w*|disapprov\w*|unapprov\w*|hold|holding|held off|wait|stop|cancel\w*|"
+                   r"except|but|besides|apart|excluding|without|unless|if|whether|should|shall|would|could|"
+                   r"can|may|might|will|why|what|which|who|when|where|how|was|were|has|have|had|been|"
+                   r"says?|said|log|logged)\b", re.I)
+
+
+def _norm(tok):
+    """Lowercase, no trailing dot, no local domain suffix."""
+    t = tok.strip().strip("'\"").rstrip(".").lower()
+    for s in SUFFIXES:
+        if t.endswith(s) and len(t) > len(s):
+            return t[:-len(s)]
+    return t
+
+
+def _canon(name):
+    """Zero-insensitive form: dc1, dc01 and dc001 all become dc1."""
+    return re.sub(r"\d+", lambda m: str(int(m.group())), name)
+
+
+def parse_plain(message):
+    """None if the message is not a plain-English baseline approval. Otherwise ("all", []) or ("some", [names])."""
+    s = " ".join((message or "").replace("\u2019", "'").replace("\u2018", "'").split())
+    if not s or s.startswith("/") or BLOCK.search(s):
+        return None
+    s = s.strip(" .!")
+    s = LEAD.sub("", s)
+    s = TAIL.sub("", s).strip(" ,.!")
+    m = IMPERATIVE.match(s) or DECLARATIVE.match(s)
+    if not m:
+        return None
+    toks = [_norm(t) for t in re.split(r"[\s,]+", m.group("t")) if t.strip(" ,")]
+    toks = [t[:-2] if t.endswith("'s") else t for t in toks]
+    if not toks:
+        return None
+    names = [t for t in toks if t not in FILLER and t not in ALL_WORDS and t not in PRONOUNS]
+    if any(not re.fullmatch(NAME, n, re.I) for n in names):
+        return None
+    if names:
+        return "some", names
+    words = set(toks)
+    if words & ALL_WORDS or (words & BASE_WORDS and words & GROUP_WORDS):
+        # "all of them" names no baseline: only an approval when the chat was just about baselines
+        return ("all" if words & (BASE_WORDS | {"held", "pending", "waiting"}) else "all-them"), []
+    return None
+
+
+def resolve(typed, pending):
+    """(device key in pending, None), or (None, [candidates]) when a shorthand matches more than one held device,
+    or (None, []) when nothing held matches."""
+    t = _norm(typed)
+    if t in pending:
+        return t, None
+    hits = sorted(k for k in pending if _canon(k) == _canon(t))
+    if len(hits) == 1:
+        return hits[0], None
+    return None, hits
 
 
 class Baselines:
@@ -115,19 +189,66 @@ class Baselines:
             text = (f"HCMS still lists {', '.join(named)} as pending, so that approval did not go through. "
                     f"Send: approve {' and '.join(named)}")
             return text, text
-        if not m or not self.enabled():
+        plain = None
+        if m:
+            legacy = [n.rstrip(".").lower() for n in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*", m.group("a") or m.group("b"))]
+            p = parse_plain(message)
+            # Plain English decides whenever it reads the message as an approval, so an unknown or ambiguous
+            # name approves nothing; bare "approve all" / "approve it" keep the old behaviour.
+            if p and p[0] != "all-them":
+                plain, m = p, None
+        else:
+            plain = parse_plain(message)
+        if (not m and not plain) or not self.enabled():
             return None
-        names = [n.rstrip(".") for n in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*", m.group("a") or m.group("b"))]
+        if m:
+            names = [n.rstrip(".") for n in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*", m.group("a") or m.group("b"))]
+        else:
+            names = plain[1]
         shown = conv.setdefault("shown", {})
         try:
             pending = self._pending()
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             text = f"Nothing approved: cannot read HCMS ({e})."
             return text, text
-        if not any(n.lower() in pending or n.lower() in shown for n in names):
+        waiting = ", ".join(sorted(d["device_name"] for d in pending.values())) or "none"
+        if m and not plain:
+            # legacy "approve dc1": a name that is not held as typed but is a shorthand for exactly one held device
+            fixed = []
+            for n in names:
+                key, _ = resolve(n, pending)
+                fixed.append(key if key and n.lower() not in pending else n)
+            names = fixed
+        if plain and plain[0] == "all-them":
+            recent = " ".join(f"{q} {a}" for q, a in (conv.get("hist") or [])[-4:])
+            if not (shown or re.search(r"baseline", recent, re.I)):
+                return None                 # "approve all of them" about something else: ordinary chat
+            plain = ("all", [])
+        if plain and plain[0] == "all":
+            if not pending:
+                text = "Nothing approved: HCMS holds no pending baselines right now."
+                return text, text
+            names = sorted(pending)
+        elif plain:
+            resolved, problems = [], []
+            for n in names:
+                key, hits = resolve(n, pending)
+                if key:
+                    if key not in resolved:
+                        resolved.append(key)
+                elif hits:
+                    problems.append(f"{n} could be {' or '.join(hits)}")
+                elif n in shown:
+                    resolved.append(n)          # shown earlier, no longer pending: _approve says so
+                else:
+                    problems.append(f"no pending baseline named {n}")
+            if problems:
+                text = f"Nothing approved: {'; '.join(problems)}. Pending: {waiting}."
+                return text, text
+            names = resolved
+        elif not any(n.lower() in pending or n.lower() in shown for n in names):
             if any(n.lower() in PRONOUNS for n in names):
                 return None                 # "approve it", "approve that": ordinary chat
-            waiting = ", ".join(sorted(d["device_name"] for d in pending.values())) or "none"
             text = f"Nothing approved: no pending baseline named {', '.join(names)}. Pending: {waiting}."
             return text, text
         replies, short, done = [], [], {}
