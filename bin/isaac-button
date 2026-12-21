@@ -1,8 +1,10 @@
 #!/bin/bash
 # bin/isaac-button -- forced command for CT 120 HCMS -> CT 107 restricted SSH key (lab-automation-plan 0035, 0039).
-# Accepts ONLY two strictly validated read-only/code-enforced verbs:
+# Accepts ONLY strictly validated verbs:
 #   1. button DEVICE BACKUP_ID USER  -> /isaac backup scan + code-decided baseline approval
 #   2. ana DEVICE HOURS USER         -> /ana read-only Qwen4 RCA + solution readout
+#   3. auto-ana DEVICE HOURS KEY     -> HCMS auto-triage (lab-automation-plan 0040): read-only /ana, fix queued for approval
+#   4. auto-isaac DEVICE BACKUP KEY  -> HCMS auto-triage (lab-automation-plan 0040): read-only /isaac (no --approve), queued
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 req="${SSH_ORIGINAL_COMMAND:-}"
@@ -20,5 +22,9 @@ if [[ "$req" =~ $re_ana ]] && [[ "${BASH_REMATCH[1]}" != "." && "${BASH_REMATCH[
     fi
     exec python3 "$here/ana/ana.py" "Analyse recent failures, errors, or config drift on $dev and propose a concrete solution." --host "$dev" --hours "$hrs" --diagnose-only --no-save --json
 fi
-echo '{"error": "rejected: allowed requests are: button DEVICE BACKUP_ID USER | ana DEVICE HOURS USER"}'
+re_auto='^auto-(ana|isaac) ([A-Za-z0-9._-]{1,64}) ([A-Za-z0-9._:-]{1,64}) ([A-Za-z0-9._:-]{1,80})$'
+if [[ "$req" =~ $re_auto ]] && [[ "${BASH_REMATCH[2]}" != "." && "${BASH_REMATCH[2]}" != ".." ]]; then
+    exec python3 "$here/supervisor/hcms_auto_triage.py" "auto-${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+fi
+echo '{"error": "rejected: allowed requests are: button DEVICE BACKUP_ID USER | ana DEVICE HOURS USER | auto-ana DEVICE HOURS KEY | auto-isaac DEVICE BACKUP KEY"}'
 exit 3
