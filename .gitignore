@@ -20,3 +20,5 @@ attack-stories/judged_at.json
 anomaly-engine/backup-*/
 build/
 state/
+
+*.bak-*
